@@ -151,5 +151,23 @@ jobs:
       - name: Initialize Terraform
         run: terraform init -input=false -lockfile=readonly
 
+      - name: Verify saved plan matches selected application
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          terraform show -json tfplan > tfplan.json
+          planned_app="$(
+            jq -r '.variables.app_name.value // empty' tfplan.json
+          )"
+
+          if [ "$planned_app" != "${{ inputs.app }}" ]; then
+            echo "::error::Saved plan targets '${planned_app:-unknown}'," \
+              "not '${{ inputs.app }}'. Refusing to apply."
+            exit 1
+          fi
+
+          rm -f tfplan.json
+
       - name: Execute saved plan
         run: terraform apply -input=false -no-color -auto-approve tfplan

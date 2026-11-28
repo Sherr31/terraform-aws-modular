@@ -70,6 +70,33 @@ and deploy roles (`apps/*` state objects plus `.tflock` objects). The deploy rol
 also needs permission to manage the resources defined in `apps/`; the plan role
 needs read-only access to the same services.
 
+### Application IAM role management
+
+`PowerUserAccess` does not include `iam:*`, so the deploy role also needs
+`iam/terraform-deploy-iam-policy.json`. It allows only the role and instance
+profile names that the two apps create (`app-one-ec2-role`, `app-two-ecr-role`,
+and their instance profiles), plus `iam:PassRole` to EC2 for those roles.
+
+Committing this file does not change AWS. Create it in the account as an inline
+policy on the deploy role (admin credentials required):
+
+```bash
+aws iam put-role-policy \
+  --role-name github-actions-terraform-deploy \
+  --policy-name AppInstanceRoleManagement \
+  --policy-document file://iam/terraform-deploy-iam-policy.json
+```
+
+The older `AppTwoIAMPermissions` inline policy is narrower but no longer needed
+once the new policy is attached. Remove it after a successful deploy of each
+app:
+
+```bash
+aws iam delete-role-policy \
+  --role-name github-actions-terraform-deploy \
+  --policy-name AppTwoIAMPermissions
+```
+
 ## State and locking
 
 Each root module uses an S3 backend with `use_lockfile = true` (no DynamoDB
