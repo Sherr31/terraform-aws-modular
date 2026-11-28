@@ -31,7 +31,7 @@ variable "ecr_repository_name" {
 variable "ecr_image_tag" {
   description = "Immutable ECR image tag to deploy (commit SHA published by docker-publish.yml)"
   type        = string
-  default     = "e2641a85768e7a954467d7def53be9e4145ddeed"
+  default     = "02f727c4e297fe1d68dba8feb9539e30cacec871"
 
   validation {
     condition     = length(trimspace(var.ecr_image_tag)) > 0 && var.ecr_image_tag != "latest"
