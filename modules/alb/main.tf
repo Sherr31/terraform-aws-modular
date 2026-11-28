@@ -15,7 +15,14 @@ resource "aws_lb" "this" {
 }
 
 resource "aws_lb_target_group" "this" {
-  name                 = "${var.name}-tg"
+  # Target group names must be unique per account/region, and port/protocol/
+  # vpc_id changes force a replacement. A fixed name makes that replacement
+  # fail with DuplicateTargetGroupName while the old group still exists, so the
+  # name includes a hash of those immutable inputs: the new group gets a new
+  # name, the listener moves to it, then the old group is deleted.
+  # (name_prefix is capped at 6 characters for target groups, so it can't be
+  # used for a readable name.) Total length stays within the 32 char limit.
+  name                 = "${substr(var.name, 0, 21)}-${substr(md5("${var.target_port}-${var.vpc_id}"), 0, 6)}-tg"
   port                 = var.target_port
   protocol             = "HTTP"
   vpc_id               = var.vpc_id
@@ -38,6 +45,12 @@ resource "aws_lb_target_group" "this" {
     ManagedBy = "Terraform"
     Module    = "alb"
   })
+
+  # The listener points at this group, so the replacement must be able to
+  # create the new group, move the listener, then delete the old group.
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "aws_lb_listener" "http" {
@@ -65,6 +78,10 @@ resource "aws_lb_listener" "http" {
     ManagedBy = "Terraform"
     Module    = "alb"
   })
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 # Path-based routing rules for additional applications sharing this ALB

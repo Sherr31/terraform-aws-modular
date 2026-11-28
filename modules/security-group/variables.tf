@@ -10,7 +10,11 @@ variable "name" {
 }
 
 variable "description" {
-  description = "Description of the security group"
+  # AWS has no API to modify a security group's description, so the provider
+  # treats this as ForceNew. Changing it on an existing group destroys and
+  # recreates the group, and because names are unique per VPC the recreate
+  # fails while the original still exists. Do not reword it casually.
+  description = "Description of the security group (changing this replaces the group)"
   type        = string
   default     = "Managed by Terraform"
 }

@@ -76,8 +76,12 @@ data "aws_ami" "ubuntu" {
 module "app_security_group" {
   source = "../../modules/security-group"
 
-  name        = "${var.app_name}-app-sg"
-  description = "Allow traffic from the shared ALB to the application"
+  name = "${var.app_name}-app-sg"
+  # A security group's description cannot be changed in place, so editing this
+  # string forces a destroy/create. Names must be unique per VPC, so the
+  # recreate fails with InvalidGroup.Duplicate while the old group exists.
+  # Keep this value identical to what is deployed.
+  description = "Allow traffic from ALB to application"
   vpc_id      = data.aws_vpc.app_one_vpc.id
 
   ingress_rules = [
