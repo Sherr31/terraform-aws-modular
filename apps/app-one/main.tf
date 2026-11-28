@@ -170,46 +170,63 @@ module "ec2" {
   iam_instance_profile        = module.ec2_role.instance_profile_name
   associate_public_ip_address = true
 
+
   user_data = <<-EOF
-    #!/bin/bash
-    set -euxo pipefail
+  #!/bin/bash
+  set -euxo pipefail
 
-    systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service || true
+  exec > >(tee -a /var/log/user-data.log) 2>&1
 
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -y
-    apt-get install -y docker.io awscli ca-certificates curl
+  systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service || true
 
-    systemctl enable --now docker
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -y
+  apt-get install -y docker.io ca-certificates curl unzip
 
-    until docker info >/dev/null 2>&1; do
-      sleep 2
-    done
+  systemctl enable --now docker
 
-    ECR_REGISTRY="${module.ecr.registry_id}.dkr.ecr.${var.aws_region}.amazonaws.com"
-    APP_IMAGE="${module.ecr.repository_url}:${var.ecr_image_tag}"
+  until docker info >/dev/null 2>&1; do
+    sleep 2
+  done
 
-    # The image may be published after this instance boots, so retry both steps.
-    for _ in $(seq 1 30); do
-      if aws ecr get-login-password --region ${var.aws_region} | docker login --username AWS --password-stdin "$ECR_REGISTRY"; then break; fi
-      sleep 10
-    done
-    aws ecr get-login-password --region ${var.aws_region} | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+  # Install AWS CLI v2 separately
+  ARCH=$(dpkg --print-architecture)
+  case "$ARCH" in
+    amd64) AWS_ARCH="x86_64" ;;
+    arm64) AWS_ARCH="aarch64" ;;
+    *) echo "Unsupported architecture: $ARCH"; exit 1 ;;
+  esac
 
-    for _ in $(seq 1 30); do
-      if docker pull "$APP_IMAGE"; then break; fi
-      sleep 10
-    done
-    docker pull "$APP_IMAGE"
+  curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-$${AWS_ARCH}.zip" -o /tmp/awscliv2.zip
+  unzip -q /tmp/awscliv2.zip -d /tmp
+  /tmp/aws/install
 
-    docker rm -f app-one-container 2>/dev/null || true
-    docker run -d --name app-one-container --restart always \
-      -p 5000:5000 -e APP_ENV=production "$APP_IMAGE"
-  EOF
+  ECR_REGISTRY="${module.ecr.registry_id}.dkr.ecr.${var.aws_region}.amazonaws.com"
+  APP_IMAGE="${module.ecr.repository_url}:${var.ecr_image_tag}"
+
+  for _ in $(seq 1 30); do
+    if aws ecr get-login-password --region ${var.aws_region} | docker login --username AWS --password-stdin "$ECR_REGISTRY"; then break; fi
+    sleep 10
+  done
+
+  aws ecr get-login-password --region ${var.aws_region} | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+  for _ in $(seq 1 30); do
+    if docker pull "$APP_IMAGE"; then break; fi
+    sleep 10
+  done
+
+  docker pull "$APP_IMAGE"
+
+  docker rm -f app-one-container 2>/dev/null || true
+  docker run -d --name app-one-container --restart always \
+    -p 5000:5000 -e APP_ENV=production "$APP_IMAGE"
+EOF
 
   tags = var.tags
 
   depends_on = [module.ec2_role]
+
 }
 
 # Application Load Balancer

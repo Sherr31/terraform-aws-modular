@@ -152,6 +152,10 @@ resource "aws_launch_template" "this" {
     #!/bin/bash
     set -euxo pipefail
 
+    # Keep bootstrap output in a log file so failures can be debugged after boot.
+    install -m 0600 /dev/null /var/log/user-data.log
+    exec > >(tee -a /var/log/user-data.log) 2>&1
+
     # The Ubuntu cloud image ships snapd; it can still be starting on first boot.
     for _ in $(seq 1 10); do
       if snap list amazon-ssm-agent >/dev/null 2>&1; then break; fi
@@ -160,15 +164,26 @@ resource "aws_launch_template" "this" {
     done
     systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service || true
 
+    # Docker runtime and the tools needed to download and unpack the AWS CLI v2.
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -y
-    apt-get install -y docker.io awscli ca-certificates curl
+    apt-get install -y ca-certificates curl unzip
+    apt-get install -y docker.io
 
     systemctl enable --now docker
 
     until docker info >/dev/null 2>&1; do
       sleep 2
     done
+
+    # Ubuntu 24.04 has no awscli package candidate, so use the official installer.
+    # It installs to /usr/local/bin, which takes precedence over /usr/bin.
+    curl -fsSL --retry 3 --retry-delay 2 \
+      "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -o /tmp/awscliv2.zip
+    unzip -q /tmp/awscliv2.zip -d /tmp
+    /tmp/aws/install --update
+    rm -rf /tmp/aws /tmp/awscliv2.zip
+    aws --version
 
     # The image may be published after this instance boots, so retry both steps.
     for _ in $(seq 1 30); do
@@ -185,6 +200,11 @@ resource "aws_launch_template" "this" {
 
     ENV_ARGS="-e APP_ENV=${var.app_env}"
     %{if local.db_enabled~}
+    # Keep the database credentials out of the xtrace output that is written
+    # to /var/log/user-data.log.
+    set +x
+
+    # Retrieve and parse database credentials here.
     SECRET_JSON=$(aws secretsmanager get-secret-value --secret-id '${var.db_secret_arn}' --region ${var.aws_region} --query SecretString --output text)
     DB_USER=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["username"])' "$SECRET_JSON")
     DB_PASSWORD=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["password"])' "$SECRET_JSON")
@@ -192,8 +212,11 @@ resource "aws_launch_template" "this" {
     %{endif~}
 
     docker rm -f app-container 2>/dev/null || true
+    # $ENV_ARGS holds the password, so it must not be expanded into the trace.
+    set +x
     # shellcheck disable=SC2086
     docker run -d --name app-container --restart always -p 5000:5000 $ENV_ARGS ${local.app_image}
+    set -x
   EOT
   )
   tag_specifications {
