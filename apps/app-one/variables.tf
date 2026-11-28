@@ -1,4 +1,3 @@
-
 variable "app_name" {
   description = "Application name"
   type        = string
@@ -29,12 +28,6 @@ variable "instance_type" {
   default     = "t3.micro"
 }
 
-variable "key_name" {
-  description = "Existing AWS EC2 key pair name"
-  type        = string
-  default     = "aws-secure-vpc"
-}
-
 variable "bucket_name" {
   description = "Globally unique S3 bucket name"
   type        = string
@@ -62,26 +55,30 @@ variable "aws_region" {
   default     = "us-east-1"
 }
 
-variable "aws_account_id" {
-  description = "AWS account ID"
+variable "ssh_allowed_cidr" {
+  description = "CIDR allowed to reach the instance on port 22/tcp; restrict this to your own IP in shared accounts"
   type        = string
-  default     = "055111817997"
+  default     = "0.0.0.0/0"
+
+  validation {
+    condition     = can(cidrhost(var.ssh_allowed_cidr, 0))
+    error_message = "ssh_allowed_cidr must be a valid IPv4 CIDR block."
+  }
+}
+
+variable "ssh_key_name" {
+  description = "Existing EC2 key pair name for SSH access; leave null to rely on SSM Session Manager only"
+  type        = string
+  default     = null
 }
 
 variable "ecr_image_tag" {
-  description = "ECR image tag to deploy"
+  description = "Immutable ECR image tag to deploy (commit SHA published by docker-publish.yml)"
   type        = string
-  default     = "latest"
-}
+  default     = "a33d7e9e6479cea857f09d9ebcc149a49051c5e3"
 
-variable "ecr_repository_url" {
-  description = "ECR repository URL"
-  type        = string
-  default     = "055111817997.dkr.ecr.us-east-1.amazonaws.com/app-one"
-}
-
-variable "app_two_target_group_arn" {
-  description = "App Two target group ARN for path-based routing"
-  type        = string
-  default     = ""
+  validation {
+    condition     = length(trimspace(var.ecr_image_tag)) > 0 && var.ecr_image_tag != "latest"
+    error_message = "Use an immutable image tag (commit SHA); the repository rejects mutable tags like 'latest'."
+  }
 }

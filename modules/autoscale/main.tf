@@ -19,6 +19,16 @@ data "aws_ami" "ubuntu" {
   }
 }
 
+locals {
+  role_name    = var.instance_role_name != null ? var.instance_role_name : "${var.name}-ecr-role"
+  profile_name = var.instance_profile_name != null ? var.instance_profile_name : "${var.name}-instance-profile"
+
+  ecr_registry = "${var.ecr_registry_id}.dkr.ecr.${var.aws_region}.amazonaws.com"
+  app_image    = "${var.ecr_image_url}:${var.ecr_image_tag}"
+
+  db_enabled = var.db_secret_arn != null
+}
+
 # IAM Role for EC2 instances
 resource "aws_iam_role" "this" {
   name               = local.role_name
@@ -35,6 +45,7 @@ data "aws_iam_policy_document" "ec2_assume_role" {
   statement {
     effect  = "Allow"
     actions = ["sts:AssumeRole"]
+
     principals {
       type        = "Service"
       identifiers = ["ec2.amazonaws.com"]
@@ -49,33 +60,45 @@ resource "aws_iam_role_policy" "ecr_read_only" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      {
-        Sid      = "ECRAuth"
-        Effect   = "Allow"
-        Action   = "ecr:GetAuthorizationToken"
-        Resource = "*"
-      },
-      {
-        Sid    = "ECRPull"
-        Effect = "Allow"
-        Action = [
-          "ecr:BatchGetImage",
-          "ecr:BatchCheckLayerAvailability",
-          "ecr:GetDownloadUrlForLayer",
-          "ecr:DescribeImages",
-          "ecr:DescribeRepositories"
-        ]
-        Resource = var.ecr_repository_arns
-      }
-    ]
+    Statement = concat(
+      [
+        {
+          Sid      = "ECRAuth"
+          Effect   = "Allow"
+          Action   = "ecr:GetAuthorizationToken"
+          Resource = "*"
+        },
+        {
+          Sid    = "ECRPull"
+          Effect = "Allow"
+          Action = [
+            "ecr:BatchGetImage",
+            "ecr:BatchCheckLayerAvailability",
+            "ecr:GetDownloadUrlForLayer",
+            "ecr:DescribeImages",
+            "ecr:DescribeRepositories"
+          ]
+          Resource = var.ecr_repository_arns
+        }
+      ],
+      local.db_enabled ? [
+        {
+          Sid      = "ReadDatabaseSecret"
+          Effect   = "Allow"
+          Action   = ["secretsmanager:GetSecretValue"]
+          Resource = var.db_secret_arn
+        }
+      ] : []
+    )
   })
 }
+
 # Allow the EC2 instance to connect through AWS Systems Manager
 resource "aws_iam_role_policy_attachment" "ssm_managed_instance_core" {
   role       = aws_iam_role.this.name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
+
 # Instance profile to attach role to EC2
 resource "aws_iam_instance_profile" "this" {
   name = local.profile_name
@@ -93,9 +116,10 @@ resource "aws_launch_template" "this" {
   name_prefix   = "${var.name}-"
   image_id      = var.ami_id != null ? var.ami_id : data.aws_ami.ubuntu.id
   instance_type = var.instance_type
+  key_name      = var.key_name
 
   iam_instance_profile {
-    name = local.profile_name
+    name = aws_iam_instance_profile.this.name
   }
 
   network_interfaces {
@@ -124,48 +148,59 @@ resource "aws_launch_template" "this" {
     }
   }
 
- user_data = var.user_data != null ? var.user_data : base64encode(<<-EOT
+  user_data = var.user_data != null ? var.user_data : base64encode(<<-EOT
     #!/bin/bash
-    set -eux
+    set -euxo pipefail
 
-    # Install and start AWS Systems Manager Agent
-    if ! snap list amazon-ssm-agent >/dev/null 2>&1; then
-      snap install amazon-ssm-agent --classic
-    fi
+    # The Ubuntu cloud image ships snapd; it can still be starting on first boot.
+    for _ in $(seq 1 10); do
+      if snap list amazon-ssm-agent >/dev/null 2>&1; then break; fi
+      if snap install amazon-ssm-agent --classic; then break; fi
+      sleep 10
+    done
+    systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service || true
 
-    systemctl enable snap.amazon-ssm-agent.amazon-ssm-agent.service
-    systemctl restart snap.amazon-ssm-agent.amazon-ssm-agent.service
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -y
+    apt-get install -y ca-certificates curl gnupg lsb-release awscli
 
-    # Install Docker
-    apt-get update
-    apt-get install -y ca-certificates curl gnupg lsb-release
-
-    install -m 0755 -d /etc/docker
+    install -m 0755 -d /etc/docker/keyrings
     curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/docker/keyrings/docker.gpg
     chmod a+r /etc/docker/keyrings/docker.gpg
 
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/docker/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/docker/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" > /etc/apt/sources.list.d/docker.list
 
-    apt-get update
+    apt-get update -y
     apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 
-    # Configure Docker to start on boot
-    systemctl enable docker
-    systemctl start docker
+    systemctl enable --now docker
 
-    # Login to ECR
-    aws ecr get-login-password --region ${var.aws_region} | docker login --username AWS --password-stdin ${var.ecr_registry_id}.dkr.ecr.${var.aws_region}.amazonaws.com
+    # The image may be published after this instance boots, so retry both steps.
+    for _ in $(seq 1 30); do
+      if aws ecr get-login-password --region ${var.aws_region} | docker login --username AWS --password-stdin ${local.ecr_registry}; then break; fi
+      sleep 10
+    done
+    aws ecr get-login-password --region ${var.aws_region} | docker login --username AWS --password-stdin ${local.ecr_registry}
 
-    # Pull and run the application
-    docker pull ${var.ecr_image_url}:${var.ecr_image_tag}
-    docker stop app-container 2>/dev/null || true
-    docker rm app-container 2>/dev/null || true
-    docker run -d --name app-container --restart always -p 5000:5000 ${var.ecr_image_url}:${var.ecr_image_tag}
+    for _ in $(seq 1 30); do
+      if docker pull ${local.app_image}; then break; fi
+      sleep 10
+    done
+    docker pull ${local.app_image}
 
-    # Enable HTTP traffic on port 5000
-    ufw allow 5000/tcp || true
+    ENV_ARGS="-e APP_ENV=${var.app_env}"
+    %{if local.db_enabled~}
+    SECRET_JSON=$(aws secretsmanager get-secret-value --secret-id '${var.db_secret_arn}' --region ${var.aws_region} --query SecretString --output text)
+    DB_USER=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["username"])' "$SECRET_JSON")
+    DB_PASSWORD=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["password"])' "$SECRET_JSON")
+    ENV_ARGS="$ENV_ARGS -e DB_HOST=${var.db_host} -e DB_PORT=${var.db_port} -e DB_NAME=${var.db_name} -e DB_USER=$DB_USER -e DB_PASSWORD=$DB_PASSWORD"
+    %{endif~}
+
+    docker rm -f app-container 2>/dev/null || true
+    # shellcheck disable=SC2086
+    docker run -d --name app-container --restart always -p 5000:5000 $ENV_ARGS ${local.app_image}
   EOT
-)
+  )
   tag_specifications {
     resource_type = "instance"
     tags = merge(var.tags, {
@@ -175,9 +210,24 @@ resource "aws_launch_template" "this" {
     })
   }
 
+  tag_specifications {
+    resource_type = "volume"
+    tags = merge(var.tags, {
+      Name      = "${var.name}-root"
+      ManagedBy = "Terraform"
+      Module    = "autoscale"
+    })
+  }
+
   lifecycle {
     create_before_destroy = true
   }
+
+  # Instances must not boot before they can authenticate to ECR.
+  depends_on = [
+    aws_iam_role_policy.ecr_read_only,
+    aws_iam_role_policy_attachment.ssm_managed_instance_core,
+  ]
 }
 
 # Auto Scaling Group
@@ -191,7 +241,7 @@ resource "aws_autoscaling_group" "this" {
 
   launch_template {
     id      = aws_launch_template.this.id
-    version = "$Latest"
+    version = aws_launch_template.this.latest_version
   }
 
   health_check_type         = "ELB"
@@ -199,7 +249,16 @@ resource "aws_autoscaling_group" "this" {
   default_cooldown          = 300
   wait_for_capacity_timeout = "10m"
 
-  suspended_processes = []
+  # Roll instances when the launch template changes instead of leaving
+  # stale capacity running the previous AMI/image tag.
+  instance_refresh {
+    strategy = "Rolling"
+
+    preferences {
+      min_healthy_percentage = 50
+      instance_warmup        = 300
+    }
+  }
 
   tag {
     key                 = "Name"
@@ -233,7 +292,24 @@ resource "aws_autoscaling_group" "this" {
   }
 }
 
-# CloudWatch metric alarm for high CPU
+# Target tracking policy keeps capacity aligned with CPU load.
+resource "aws_autoscaling_policy" "cpu_target_tracking" {
+  count = var.cpu_alarm ? 1 : 0
+
+  name                   = "${var.name}-cpu-target-tracking"
+  autoscaling_group_name = aws_autoscaling_group.this.name
+  policy_type            = "TargetTrackingScaling"
+
+  target_tracking_configuration {
+    predefined_metric_specification {
+      predefined_metric_type = "ASGAverageCPUUtilization"
+    }
+
+    target_value = var.cpu_threshold
+  }
+}
+
+# CloudWatch metric alarm for high CPU (notify via var.alarm_actions)
 resource "aws_cloudwatch_metric_alarm" "high_cpu" {
   count               = var.cpu_alarm ? 1 : 0
   alarm_name          = "${var.name}-high-cpu"
@@ -244,7 +320,7 @@ resource "aws_cloudwatch_metric_alarm" "high_cpu" {
   period              = 300
   statistic           = "Average"
   threshold           = var.cpu_threshold
-  alarm_description   = "Scale up when EC2 CPU exceeds threshold"
+  alarm_description   = "Reports when EC2 CPU exceeds threshold"
 
   dimensions = {
     AutoScalingGroupName = aws_autoscaling_group.this.name

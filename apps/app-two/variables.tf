@@ -1,8 +1,13 @@
-
 variable "app_name" {
   description = "Application name"
   type        = string
   default     = "app-two"
+}
+
+variable "aws_region" {
+  description = "AWS region"
+  type        = string
+  default     = "us-east-1"
 }
 
 variable "instance_type" {
@@ -24,9 +29,49 @@ variable "ecr_repository_name" {
 }
 
 variable "ecr_image_tag" {
-  description = "Immutable ECR image tag (commit SHA)"
+  description = "Immutable ECR image tag to deploy (commit SHA published by docker-publish.yml)"
   type        = string
   default     = "a33d7e9e6479cea857f09d9ebcc149a49051c5e3"
+
+  validation {
+    condition     = length(trimspace(var.ecr_image_tag)) > 0 && var.ecr_image_tag != "latest"
+    error_message = "Use an immutable image tag (commit SHA); the repository rejects mutable tags like 'latest'."
+  }
+}
+
+variable "ssh_allowed_cidr" {
+  description = "CIDR allowed to reach Auto Scaling instances on port 22/tcp; restrict this to your own IP in shared accounts"
+  type        = string
+  default     = "0.0.0.0/0"
+
+  validation {
+    condition     = can(cidrhost(var.ssh_allowed_cidr, 0))
+    error_message = "ssh_allowed_cidr must be a valid IPv4 CIDR block."
+  }
+}
+
+variable "ssh_key_name" {
+  description = "Existing EC2 key pair name for SSH access; leave null to rely on SSM Session Manager only"
+  type        = string
+  default     = null
+}
+
+variable "min_size" {
+  description = "Minimum Auto Scaling Group capacity"
+  type        = number
+  default     = 1
+}
+
+variable "max_size" {
+  description = "Maximum Auto Scaling Group capacity"
+  type        = number
+  default     = 2
+}
+
+variable "desired_capacity" {
+  description = "Desired Auto Scaling Group capacity"
+  type        = number
+  default     = 1
 }
 
 variable "db_identifier" {
@@ -45,6 +90,18 @@ variable "db_username" {
   description = "Database master username"
   type        = string
   default     = "dbadmin"
+}
+
+variable "deletion_protection" {
+  description = "Protect the database from deletion; must be false for the destroy workflow to succeed"
+  type        = bool
+  default     = false
+}
+
+variable "skip_final_snapshot" {
+  description = "Skip the final snapshot on destroy; keeps repeat create/destroy cycles working"
+  type        = bool
+  default     = true
 }
 
 variable "tags" {

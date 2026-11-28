@@ -1,4 +1,3 @@
-
 # Latest Ubuntu 24.04 AMI
 data "aws_ami" "ubuntu" {
   most_recent = true
@@ -70,16 +69,24 @@ module "ec2_security_group" {
   source = "../../modules/security-group"
 
   name        = "${var.app_name}-ec2-sg"
-  description = "Allow HTTP traffic from within the VPC"
+  description = "Allow container traffic from the ALB only"
   vpc_id      = module.vpc.vpc_id
 
   ingress_rules = [
     {
-      description = "Allow HTTP traffic from VPC"
-      from_port   = 80
-      to_port     = 80
+      description  = "Application port from the ALB"
+      from_port    = 5000
+      to_port      = 5000
+      protocol     = "tcp"
+      cidr_blocks  = []
+      source_sg_id = module.alb_security_group.security_group_id
+    },
+    {
+      description = "SSH access from the allowed CIDR"
+      from_port   = 22
+      to_port     = 22
       protocol    = "tcp"
-      cidr_blocks = [var.vpc_cidr]
+      cidr_blocks = [var.ssh_allowed_cidr]
     }
   ]
 
@@ -96,31 +103,57 @@ module "ec2_security_group" {
   tags = var.tags
 }
 
-# --- App One Target Group (port 5000) ---
+# ECR Repository (created before the instance role policy that references it)
+module "ecr" {
+  source = "../../modules/ecr"
 
-resource "aws_lb_target_group" "app_one" {
-  name        = "${var.app_name}-tg"
-  port        = 5000
-  protocol    = "HTTP"
-  vpc_id      = module.vpc.vpc_id
-  target_type = "instance"
+  repository_name      = var.ecr_repository_name
+  image_tag_mutability = "IMMUTABLE"
+  scan_on_push         = true
+  force_delete         = false
 
-  health_check {
-    enabled             = true
-    path                = "/health"
-    protocol            = "HTTP"
-    matcher             = "200-399"
-    healthy_threshold   = 2
-    unhealthy_threshold = 3
-    interval            = 30
-    timeout             = 5
+  tags = var.tags
+}
+
+# IAM role so the instance can pull from ECR and be reached via SSM
+module "ec2_role" {
+  source = "../../modules/iam-role"
+
+  role_name               = "${var.app_name}-ec2-role"
+  description             = "Allows the ${var.app_name} instance to pull its image from ECR"
+  create_instance_profile = true
+
+  policy_arns = [
+    "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+  ]
+
+  inline_policies = {
+    ecr-read-only = jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid      = "ECRAuth"
+          Effect   = "Allow"
+          Action   = "ecr:GetAuthorizationToken"
+          Resource = "*"
+        },
+        {
+          Sid    = "ECRPull"
+          Effect = "Allow"
+          Action = [
+            "ecr:BatchGetImage",
+            "ecr:BatchCheckLayerAvailability",
+            "ecr:GetDownloadUrlForLayer",
+            "ecr:DescribeImages",
+            "ecr:DescribeRepositories"
+          ]
+          Resource = module.ecr.repository_arn
+        }
+      ]
+    })
   }
 
-  tags = merge(var.tags, {
-    Name      = "${var.app_name}-tg"
-    ManagedBy = "Terraform"
-    Module    = "app-one"
-  })
+  tags = var.tags
 }
 
 # EC2 Instance (runs Docker container)
@@ -132,44 +165,59 @@ module "ec2" {
   instance_type      = var.instance_type
   subnet_id          = module.vpc.public_subnet_ids[0]
   security_group_ids = [module.ec2_security_group.security_group_id]
+  key_name           = var.ssh_key_name
 
-  key_name                    = var.key_name
+  iam_instance_profile        = module.ec2_role.instance_profile_name
   associate_public_ip_address = true
 
   user_data = <<-EOF
     #!/bin/bash
-    set -eux
+    set -euxo pipefail
 
-    # Install Docker
-    apt-get update
-    apt-get install -y ca-certificates curl gnupg lsb-release
+    systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service || true
 
-    install -m 0755 -d /etc/docker
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -y
+    apt-get install -y ca-certificates curl gnupg lsb-release awscli
+
+    install -m 0755 -d /etc/docker/keyrings
     curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/docker/keyrings/docker.gpg
     chmod a+r /etc/docker/keyrings/docker.gpg
 
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/docker/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/docker/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" > /etc/apt/sources.list.d/docker.list
 
-    apt-get update
+    apt-get update -y
     apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 
-    systemctl enable docker
-    systemctl start docker
+    systemctl enable --now docker
 
-    # Login to ECR
-    aws ecr get-login-password --region ${var.aws_region} | docker login --username AWS --password-stdin ${var.aws_account_id}.dkr.ecr.${var.aws_region}.amazonaws.com
+    ECR_REGISTRY="${module.ecr.registry_id}.dkr.ecr.${var.aws_region}.amazonaws.com"
+    APP_IMAGE="${module.ecr.repository_url}:${var.ecr_image_tag}"
 
-    # Pull and run App One
-    docker pull ${var.ecr_repository_url}:${var.ecr_image_tag}
-    docker stop app-one-container 2>/dev/null || true
-    docker rm app-one-container 2>/dev/null || true
-    docker run -d --name app-one-container --restart always -p 5000:5000 ${var.ecr_repository_url}:${var.ecr_image_tag}
+    # The image may be published after this instance boots, so retry both steps.
+    for _ in $(seq 1 30); do
+      if aws ecr get-login-password --region ${var.aws_region} | docker login --username AWS --password-stdin "$ECR_REGISTRY"; then break; fi
+      sleep 10
+    done
+    aws ecr get-login-password --region ${var.aws_region} | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+    for _ in $(seq 1 30); do
+      if docker pull "$APP_IMAGE"; then break; fi
+      sleep 10
+    done
+    docker pull "$APP_IMAGE"
+
+    docker rm -f app-one-container 2>/dev/null || true
+    docker run -d --name app-one-container --restart always \
+      -p 5000:5000 -e APP_ENV=production "$APP_IMAGE"
   EOF
 
   tags = var.tags
+
+  depends_on = [module.ec2_role]
 }
 
-# Application Load Balancer with path-based routing
+# Application Load Balancer
 module "alb" {
   source = "../../modules/alb"
 
@@ -179,28 +227,17 @@ module "alb" {
   subnet_ids         = module.vpc.public_subnet_ids
   security_group_ids = [module.alb_security_group.security_group_id]
 
-  target_port       = 5000
-  health_check_path = "/health"
-
-  path_rules = [
-    {
-      priority         = 10
-      paths            = ["/app-one/*"]
-      target_group_arn = aws_lb_target_group.app_one.arn
-    },
-    {
-      priority         = 20
-      paths            = ["/app-two/*"]
-      target_group_arn = var.app_two_target_group_arn
-    }
-  ]
+  target_port                     = 5000
+  health_check_path               = "/health"
+  deregistration_delay            = 30
+  default_forward_to_target_group = true
 
   tags = var.tags
 }
 
-# Register EC2 with ALB Target Group
+# Register EC2 with the ALB Target Group
 resource "aws_lb_target_group_attachment" "ec2" {
-  target_group_arn = aws_lb_target_group.app_one.arn
+  target_group_arn = module.alb.target_group_arn
   target_id        = module.ec2.instance_id
   port             = 5000
 }
@@ -212,18 +249,6 @@ module "s3" {
   bucket_name        = var.bucket_name
   versioning_enabled = true
   force_destroy      = false
-
-  tags = var.tags
-}
-
-# ECR Repository
-module "ecr" {
-  source = "../../modules/ecr"
-
-  repository_name      = var.ecr_repository_name
-  image_tag_mutability = "IMMUTABLE"
-  scan_on_push         = true
-  force_delete         = false
 
   tags = var.tags
 }

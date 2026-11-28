@@ -8,6 +8,7 @@
 
 # Terraform plans and crash logs
 *.tfplan
+tfplan
 crash.log
 crash.*.log
 
@@ -32,6 +33,7 @@ override.tf.json
 .vscode/
 .idea/
 .DS_Store
-/apps/app-two/tfplan
-/apps/app-two/tfplan
-/apps/app-two/tfplan
+
+# Python
+__pycache__/
+*.pyc

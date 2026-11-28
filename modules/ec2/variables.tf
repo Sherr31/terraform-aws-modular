@@ -36,9 +36,9 @@ variable "security_group_ids" {
 }
 
 variable "key_name" {
-  description = "AWS EC2 SSH key pair name"
+  description = "Optional AWS EC2 SSH key pair name; leave null when using SSM Session Manager"
   type        = string
-  default     = "aws-secure-vpc"
+  default     = null
 }
 
 variable "iam_instance_profile" {
@@ -86,6 +86,12 @@ variable "user_data" {
   description = "Optional startup script for the instance"
   type        = string
   default     = null
+}
+
+variable "user_data_replace_on_change" {
+  description = "Replace the instance when user_data changes"
+  type        = bool
+  default     = true
 }
 
 variable "tags" {

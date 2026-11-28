@@ -5,8 +5,13 @@ on:
     branches:
       - main
     paths:
-      - "apps/app-one/**"
-      - "apps/app-two/**"
+      - "apps/app-one/src/**"
+      - "apps/app-one/Dockerfile"
+      - "apps/app-one/requirements.txt"
+      - "apps/app-two/src/**"
+      - "apps/app-two/Dockerfile"
+      - "apps/app-two/requirements.txt"
+      - ".github/workflows/docker-publish.yml"
 
 permissions:
   contents: read
@@ -37,9 +42,13 @@ jobs:
         with:
           filters: |
             app-one:
-              - 'apps/app-one/**'
+              - 'apps/app-one/src/**'
+              - 'apps/app-one/Dockerfile'
+              - 'apps/app-one/requirements.txt'
             app-two:
-              - 'apps/app-two/**'
+              - 'apps/app-two/src/**'
+              - 'apps/app-two/Dockerfile'
+              - 'apps/app-two/requirements.txt'
 
   build-app-one:
     name: Build and Push App One
@@ -76,6 +85,12 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Record published image tag
+        run: |
+          echo "### App One image published" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Deploy with \`ecr_image_tag = \"${{ github.sha }}\"\` for app-one." >> "$GITHUB_STEP_SUMMARY"
+
   build-app-two:
     name: Build and Push App Two
     needs: detect-changes
@@ -110,3 +125,9 @@ jobs:
             ${{ steps.login-ecr.outputs.registry }}/app-two:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Record published image tag
+        run: |
+          echo "### App Two image published" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Deploy with \`ecr_image_tag = \"${{ github.sha }}\"\` for app-two." >> "$GITHUB_STEP_SUMMARY"

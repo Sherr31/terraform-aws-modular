@@ -35,6 +35,18 @@ def home():
     }), 200
 
 
+@app.route("/app-two")
+@app.route("/app-two/")
+def app_two_home():
+    # The shared ALB forwards /app-two/* without rewriting the path.
+    return home()
+
+
+@app.route("/app-two/health")
+def app_two_health():
+    return health()
+
+
 @app.route("/health")
 def health():
     return jsonify({

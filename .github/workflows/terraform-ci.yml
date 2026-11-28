@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: terraform-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   format:
     name: Terraform Format
@@ -26,7 +30,7 @@ jobs:
           terraform_version: 1.17.1
 
       - name: Check formatting
-        run: terraform fmt -check -recursive
+        run: terraform fmt -check -recursive -diff
 
   validate:
     name: Terraform Validate
@@ -46,7 +50,7 @@ jobs:
           - modules/rds
           - modules/alb
           - modules/ecr
-          # - modules/autoscaling
+          - modules/autoscale
           - apps/app-one
           - apps/app-two
 

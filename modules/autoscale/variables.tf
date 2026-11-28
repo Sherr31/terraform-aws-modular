@@ -3,8 +3,8 @@ variable "name" {
   type        = string
 
   validation {
-    condition     = length(trimspace(var.name)) > 0
-    error_message = "Name must not be empty."
+    condition     = length(trimspace(var.name)) > 0 && length(var.name) <= 40
+    error_message = "Name must not be empty and must be at most 40 characters."
   }
 }
 
@@ -40,6 +40,12 @@ variable "security_group_ids" {
   }
 }
 
+variable "key_name" {
+  description = "Optional AWS EC2 SSH key pair name; leave null when using SSM Session Manager"
+  type        = string
+  default     = null
+}
+
 variable "associate_public_ip_address" {
   description = "Assign public IP to instances"
   type        = bool
@@ -56,11 +62,6 @@ variable "instance_role_name" {
   description = "IAM role name for EC2 instances; auto-created if not set"
   type        = string
   default     = null
-}
-
-locals {
-  role_name    = var.instance_role_name != null ? var.instance_role_name : "${var.name}-ecr-role"
-  profile_name = var.instance_profile_name != null ? var.instance_profile_name : "${var.name}-instance-profile"
 }
 
 variable "ecr_repository_arns" {
@@ -82,12 +83,52 @@ variable "ecr_image_url" {
 variable "ecr_image_tag" {
   description = "Immutable ECR image tag (commit SHA)"
   type        = string
+
+  validation {
+    condition     = length(trimspace(var.ecr_image_tag)) > 0 && var.ecr_image_tag != "latest"
+    error_message = "Use an immutable image tag (commit SHA); the repository rejects mutable tags like 'latest'."
+  }
 }
 
 variable "aws_region" {
   description = "AWS region"
   type        = string
   default     = "us-east-1"
+}
+
+variable "app_env" {
+  description = "Application environment passed to the container as APP_ENV"
+  type        = string
+  default     = "production"
+}
+
+variable "db_secret_arn" {
+  description = "Optional Secrets Manager ARN with database master credentials"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.db_secret_arn == null || can(regex("^arn:aws:secretsmanager:", var.db_secret_arn))
+    error_message = "db_secret_arn must be a valid Secrets Manager ARN or null."
+  }
+}
+
+variable "db_host" {
+  description = "Database hostname passed to the container as DB_HOST"
+  type        = string
+  default     = ""
+}
+
+variable "db_port" {
+  description = "Database port passed to the container as DB_PORT"
+  type        = string
+  default     = "5432"
+}
+
+variable "db_name" {
+  description = "Database name passed to the container as DB_NAME"
+  type        = string
+  default     = ""
 }
 
 variable "user_data" {
@@ -100,6 +141,11 @@ variable "root_volume_size" {
   description = "Root EBS volume size in GiB"
   type        = number
   default     = 20
+
+  validation {
+    condition     = var.root_volume_size >= 8
+    error_message = "Root volume size must be at least 8 GiB."
+  }
 }
 
 variable "root_volume_type" {
@@ -145,15 +191,20 @@ variable "target_group_arns" {
 }
 
 variable "cpu_alarm" {
-  description = "Create CPU utilization alarm"
+  description = "Create CPU target-tracking policy and alarm"
   type        = bool
   default     = true
 }
 
 variable "cpu_threshold" {
-  description = "CPU threshold for scaling alarm"
+  description = "Target CPU utilization percentage for scaling and alarms"
   type        = number
   default     = 80
+
+  validation {
+    condition     = var.cpu_threshold > 0 && var.cpu_threshold <= 100
+    error_message = "cpu_threshold must be between 1 and 100."
+  }
 }
 
 variable "alarm_actions" {

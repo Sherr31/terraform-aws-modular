@@ -26,12 +26,22 @@ variable "allocated_storage" {
   description = "Initial storage in GiB"
   type        = number
   default     = 20
+
+  validation {
+    condition     = var.allocated_storage >= 20
+    error_message = "PostgreSQL requires at least 20 GiB of allocated storage."
+  }
 }
 
 variable "max_allocated_storage" {
   description = "Maximum autoscaled storage in GiB"
   type        = number
   default     = 100
+
+  validation {
+    condition     = var.max_allocated_storage >= var.allocated_storage
+    error_message = "max_allocated_storage must be greater than or equal to allocated_storage."
+  }
 }
 
 variable "db_name" {
@@ -62,9 +72,14 @@ variable "vpc_security_group_ids" {
 }
 
 variable "backup_retention_period" {
-  description = "Number of days to retain automated backups"
+  description = "Number of days to retain automated backups (0 disables backups)"
   type        = number
   default     = 7
+
+  validation {
+    condition     = var.backup_retention_period >= 0 && var.backup_retention_period <= 35
+    error_message = "backup_retention_period must be between 0 and 35 days."
+  }
 }
 
 variable "multi_az" {

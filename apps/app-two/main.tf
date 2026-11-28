@@ -1,4 +1,3 @@
-
 # --- Shared VPC Reference (App One VPC) ---
 
 # Fetch the existing app-one VPC
@@ -40,9 +39,14 @@ data "aws_subnets" "app_one_private" {
   }
 }
 
-# Fetch the existing ALB
+# Fetch the existing shared ALB and its HTTP listener
 data "aws_lb" "app_one_alb" {
   name = "app-one-alb"
+}
+
+data "aws_lb_listener" "shared_http" {
+  load_balancer_arn = data.aws_lb.app_one_alb.arn
+  port              = 80
 }
 
 # Latest Ubuntu 24.04 AMI
@@ -68,71 +72,39 @@ data "aws_ami" "ubuntu" {
 
 # --- Security Groups (in app-one VPC) ---
 
-# ALB Security Group (reuse existing or create new)
-module "alb_security_group" {
-  source = "../../modules/security-group"
-
-  name        = "${var.app_name}-alb-sg"
-  description = "Allow HTTP traffic to the shared ALB"
-  vpc_id      = data.aws_vpc.app_one_vpc.id
-
-  ingress_rules = [
-    {
-      description = "HTTP from internet"
-      from_port   = 80
-      to_port     = 80
-      protocol    = "tcp"
-      cidr_blocks = ["0.0.0.0/0"]
-    }
-  ]
-
-  egress_rules = [
-    {
-      description = "Allow all outbound"
-      from_port   = 0
-      to_port     = 0
-      protocol    = "-1"
-      cidr_blocks = ["0.0.0.0/0"]
-    }
-  ]
-
-  tags = var.tags
-}
-
 # EC2/ASG Security Group
 module "app_security_group" {
   source = "../../modules/security-group"
 
   name        = "${var.app_name}-app-sg"
-  description = "Allow traffic from ALB to application"
+  description = "Allow traffic from the shared ALB to the application"
   vpc_id      = data.aws_vpc.app_one_vpc.id
 
   ingress_rules = [
     {
-      description  = "HTTP from ALB"
+      description  = "Application port from the shared ALB"
       from_port    = 5000
       to_port      = 5000
       protocol     = "tcp"
       cidr_blocks  = []
       source_sg_id = tolist(data.aws_lb.app_one_alb.security_groups)[0]
+    },
+    {
+      description = "SSH access from the allowed CIDR"
+      from_port   = 22
+      to_port     = 22
+      protocol    = "tcp"
+      cidr_blocks = [var.ssh_allowed_cidr]
     }
   ]
 
   egress_rules = [
     {
-      description = "Allow all outbound"
+      description = "Allow all outbound (ECR, SSM, RDS)"
       from_port   = 0
       to_port     = 0
       protocol    = "-1"
       cidr_blocks = ["0.0.0.0/0"]
-    },
-    {
-      description  = "PostgreSQL from RDS"
-      from_port    = 5432
-      to_port      = 5432
-      protocol     = "tcp"
-      cidr_blocks  = []
-      source_sg_id = module.rds_security_group.security_group_id
     }
   ]
 
@@ -174,41 +146,15 @@ module "ecr" {
   tags = var.tags
 }
 
-# --- Auto Scaling Group ---
-
-module "autoscale" {
-  source = "../../modules/autoscale"
-
-  name               = var.app_name
-  ami_id             = data.aws_ami.ubuntu.id
-  instance_type      = var.instance_type
-  subnet_ids         = data.aws_subnets.app_one_public.ids
-  security_group_ids = [module.app_security_group.security_group_id]
-
-  ecr_registry_id     = module.ecr.registry_id
-  ecr_repository_arns = [module.ecr.repository_arn]
-  ecr_image_url       = module.ecr.repository_url
-  ecr_image_tag       = var.ecr_image_tag
-  aws_region          = "us-east-1"
-
-  min_size         = 1
-  max_size         = 2
-  desired_capacity = 1
-
-  target_group_arns   = [aws_lb_target_group.app_two.arn]
-  enhanced_monitoring = true
-
-  tags = var.tags
-}
-
 # --- Shared ALB Target Group for App Two ---
 
 resource "aws_lb_target_group" "app_two" {
-  name        = "${var.app_name}-tg"
-  port        = 5000
-  protocol    = "HTTP"
-  vpc_id      = data.aws_vpc.app_one_vpc.id
-  target_type = "instance"
+  name                 = "${var.app_name}-tg"
+  port                 = 5000
+  protocol             = "HTTP"
+  vpc_id               = data.aws_vpc.app_one_vpc.id
+  target_type          = "instance"
+  deregistration_delay = 30
 
   health_check {
     enabled             = true
@@ -226,6 +172,64 @@ resource "aws_lb_target_group" "app_two" {
     ManagedBy = "Terraform"
     Module    = "app-two"
   })
+}
+
+# Route /app-two/* on the shared ALB to this application's target group
+resource "aws_lb_listener_rule" "app_two" {
+  listener_arn = data.aws_lb_listener.shared_http.arn
+  priority     = 20
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.app_two.arn
+  }
+
+  condition {
+    path_pattern {
+      values = ["/app-two", "/app-two/*"]
+    }
+  }
+
+  tags = merge(var.tags, {
+    Name      = "${var.app_name}-listener-rule"
+    ManagedBy = "Terraform"
+    Module    = "app-two"
+  })
+}
+
+# --- Auto Scaling Group ---
+
+module "autoscale" {
+  source = "../../modules/autoscale"
+
+  name               = var.app_name
+  ami_id             = data.aws_ami.ubuntu.id
+  instance_type      = var.instance_type
+  subnet_ids         = data.aws_subnets.app_one_public.ids
+  security_group_ids = [module.app_security_group.security_group_id]
+
+  key_name                    = var.ssh_key_name
+  associate_public_ip_address = true
+
+  ecr_registry_id     = module.ecr.registry_id
+  ecr_repository_arns = [module.ecr.repository_arn]
+  ecr_image_url       = module.ecr.repository_url
+  ecr_image_tag       = var.ecr_image_tag
+  aws_region          = var.aws_region
+
+  app_env       = "production"
+  db_host       = module.rds.db_address
+  db_port       = module.rds.db_port
+  db_name       = module.rds.db_name
+  db_secret_arn = module.rds.master_user_secret_arn
+
+  min_size            = var.min_size
+  max_size            = var.max_size
+  desired_capacity    = var.desired_capacity
+  target_group_arns   = [aws_lb_target_group.app_two.arn]
+  enhanced_monitoring = true
+
+  tags = var.tags
 }
 
 # --- RDS PostgreSQL ---
@@ -253,10 +257,10 @@ module "rds" {
   backup_retention_period = 1
   publicly_accessible     = false
   storage_encrypted       = true
-  deletion_protection     = true
+  deletion_protection     = var.deletion_protection
 
-  skip_final_snapshot       = false
-  final_snapshot_identifier = "${var.db_identifier}-final"
+  skip_final_snapshot       = var.skip_final_snapshot
+  final_snapshot_identifier = var.skip_final_snapshot ? null : "${var.db_identifier}-final"
 
   tags = var.tags
 }

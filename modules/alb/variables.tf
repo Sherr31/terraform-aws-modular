@@ -1,11 +1,14 @@
-
 variable "name" {
   description = "Name of the Application Load Balancer"
   type        = string
 
   validation {
-    condition     = length(var.name) >= 2 && length(var.name) <= 32
-    error_message = "ALB name must be between 2 and 32 characters."
+    condition = (
+      length(var.name) >= 2 &&
+      length(var.name) <= 29 &&
+      can(regex("^[a-zA-Z0-9-]+$", var.name))
+    )
+    error_message = "ALB name must be 2-29 alphanumeric or hyphen characters (target group name adds a suffix)."
   }
 }
 
@@ -15,9 +18,20 @@ variable "internal" {
   default     = false
 }
 
+variable "enable_deletion_protection" {
+  description = "Protect the ALB from accidental deletion"
+  type        = bool
+  default     = false
+}
+
 variable "security_group_ids" {
   description = "Security groups attached to the ALB"
   type        = list(string)
+
+  validation {
+    condition     = length(var.security_group_ids) > 0
+    error_message = "At least one security group ID is required."
+  }
 }
 
 variable "subnet_ids" {
@@ -42,6 +56,12 @@ variable "health_check_path" {
   default     = "/"
 }
 
+variable "deregistration_delay" {
+  description = "Seconds to wait before deregistering a target"
+  type        = number
+  default     = 30
+}
+
 variable "tags" {
   description = "Tags applied to ALB resources"
   type        = map(string)
@@ -61,16 +81,15 @@ variable "path_rules" {
     target_group_arn = string
   }))
   default = []
+
+  validation {
+    condition     = length(distinct([for rule in var.path_rules : rule.priority])) == length(var.path_rules)
+    error_message = "Listener rule priorities must be unique."
+  }
 }
 
-variable "default_target_id" {
-  description = "Optional target ID for default target group attachment"
-  type        = string
-  default     = null
-}
-
-variable "target_group_arns" {
-  description = "Additional target group ARNs for attachment"
-  type        = list(string)
-  default     = []
+variable "default_forward_to_target_group" {
+  description = "Forward unmatched requests to this module's target group; otherwise return a fixed 404"
+  type        = bool
+  default     = true
 }

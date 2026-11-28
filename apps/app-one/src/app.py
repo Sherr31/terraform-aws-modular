@@ -24,6 +24,18 @@ def home():
     }), 200
 
 
+@app.route("/app-one")
+@app.route("/app-one/")
+def app_one_home():
+    # The ALB forwards /app-one/* without rewriting the path.
+    return home()
+
+
+@app.route("/app-one/health")
+def app_one_health():
+    return health()
+
+
 @app.route("/health")
 def health():
     return jsonify({

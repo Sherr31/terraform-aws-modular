@@ -34,4 +34,22 @@ resource "aws_security_group" "this" {
     ManagedBy = "Terraform"
     Module    = "security-group"
   })
+
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        for rule in concat(var.ingress_rules, var.egress_rules) :
+        length(rule.cidr_blocks) > 0 || try(rule.source_sg_id, null) != null
+      ])
+      error_message = "Every security group rule needs at least one CIDR block or a source security group ID."
+    }
+
+    precondition {
+      condition = alltrue([
+        for rule in concat(var.ingress_rules, var.egress_rules) :
+        rule.protocol == "-1" || rule.from_port <= rule.to_port
+      ])
+      error_message = "Each rule's from_port must be less than or equal to its to_port."
+    }
+  }
 }

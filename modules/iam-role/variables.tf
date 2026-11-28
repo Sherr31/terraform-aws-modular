@@ -1,4 +1,3 @@
-
 variable "role_name" {
   description = "Name of the IAM role"
   type        = string
@@ -25,6 +24,24 @@ variable "policy_arns" {
   description = "List of managed IAM policy ARNs to attach"
   type        = list(string)
   default     = []
+}
+
+variable "inline_policies" {
+  description = "Map of inline policy name to JSON policy document"
+  type        = map(string)
+  default     = {}
+}
+
+variable "create_instance_profile" {
+  description = "Create an EC2 instance profile for this role"
+  type        = bool
+  default     = false
+}
+
+variable "instance_profile_name" {
+  description = "Instance profile name; defaults to the role name"
+  type        = string
+  default     = null
 }
 
 variable "tags" {

@@ -1,4 +1,3 @@
-
 output "alb_id" {
   description = "Application Load Balancer ID"
   value       = aws_lb.this.id
