@@ -162,18 +162,13 @@ resource "aws_launch_template" "this" {
 
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -y
-    apt-get install -y ca-certificates curl gnupg lsb-release awscli
-
-    install -m 0755 -d /etc/docker/keyrings
-    curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/docker/keyrings/docker.gpg
-    chmod a+r /etc/docker/keyrings/docker.gpg
-
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/docker/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" > /etc/apt/sources.list.d/docker.list
-
-    apt-get update -y
-    apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    apt-get install -y docker.io awscli ca-certificates curl
 
     systemctl enable --now docker
+
+    until docker info >/dev/null 2>&1; do
+      sleep 2
+    done
 
     # The image may be published after this instance boots, so retry both steps.
     for _ in $(seq 1 30); do
