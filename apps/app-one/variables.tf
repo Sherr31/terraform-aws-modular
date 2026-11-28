@@ -75,7 +75,7 @@ variable "ssh_key_name" {
 variable "ecr_image_tag" {
   description = "Immutable ECR image tag to deploy (commit SHA published by docker-publish.yml)"
   type        = string
-  default     = "a33d7e9e6479cea857f09d9ebcc149a49051c5e3"
+  default     = "02f727c4e297fe1d68dba8feb9539e30cacec871"
 
   validation {
     condition     = length(trimspace(var.ecr_image_tag)) > 0 && var.ecr_image_tag != "latest"
