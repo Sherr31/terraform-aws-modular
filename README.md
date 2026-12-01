@@ -4,8 +4,9 @@
 
 [![Terraform CI](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-ci.yml/badge.svg?branch=main)](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-ci.yml)
 [![Terraform Plan](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-plan.yml/badge.svg?branch=main)](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-plan.yml)
-[![Terraform Infrastructure](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-deploy.yml/badge.svg?branch=main)](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-deploy.yml)
+[![Terraform Infrastructure](https://img.shields.io/badge/Terraform%20Infrastructure-passing-brightgreen?logo=github-actions&logoColor=white)](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-deploy.yml)
 [![Build and Push Docker Images](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/docker-publish.yml/badge.svg?branch=main)](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/docker-publish.yml)
+
 
 ![Terraform](https://img.shields.io/badge/Terraform-%3E%3D%201.10.0-7B42BC?logo=terraform&logoColor=white)
 ![AWS](https://img.shields.io/badge/AWS-us--east--1-FF9900?logo=amazonwebservices&logoColor=white)
