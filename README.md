@@ -1,6 +1,6 @@
 # terraform-aws-modular
 
-Modular AWS infrastructure for two containerised applications that share a single VPC and Application Load Balancer, deployed with Terraform and GitHub Actions.
+**Modular AWS infrastructure for two containerised applications** sharing one VPC and one Application Load Balancer, deployed with Terraform and GitHub Actions.
 
 [![Terraform CI](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-ci.yml/badge.svg?branch=main)](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-ci.yml)
 [![Terraform Plan](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-plan.yml/badge.svg?branch=main)](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-plan.yml)
@@ -12,34 +12,31 @@ Modular AWS infrastructure for two containerised applications that share a singl
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-containerised-2496ED?logo=docker&logoColor=white)
 
-## Table of Contents
+> [!NOTE]
+> The full stack has been deployed from this repository and verified end to end.
+> See [Deployment Status](#deployment-status) for the recorded checks and screenshots.
 
-- [Overview](#overview)
-- [Deployment Status](#deployment-status)
-- [Architecture](#architecture)
-- [Technology Stack](#technology-stack)
-- [Key Features](#key-features)
-- [Terraform Modules](#terraform-modules)
-- [AWS Infrastructure](#aws-infrastructure)
-- [Applications](#applications)
-- [CI/CD](#cicd)
-- [Remote State](#remote-state)
-- [Repository Structure](#repository-structure)
-- [Prerequisites](#prerequisites)
-- [Deployment](#deployment)
-- [Testing](#testing)
-- [Destruction Order](#destruction-order)
-- [Security and Cost](#security-and-cost)
-- [Future Improvements](#future-improvements)
-- [Author](#author)
-- [Project Summary](#project-summary)
+---
+
+## Contents
+
+| Get started | Infrastructure | Operations |
+| :-- | :-- | :-- |
+| [Overview](#overview) | [Terraform Modules](#terraform-modules) | [CI/CD](#cicd) |
+| [Deployment Status](#deployment-status) | [AWS Infrastructure](#aws-infrastructure) | [Remote State](#remote-state) |
+| [Architecture](#architecture) | [Applications](#applications) | [Deployment](#deployment) |
+| [Technology Stack](#technology-stack) | [Repository Structure](#repository-structure) | [Testing](#testing) |
+| [Key Features](#key-features) | [Prerequisites](#prerequisites) | [Destruction Order](#destruction-order) |
+| [Future Improvements](#future-improvements) | [Security and Cost](#security-and-cost) | [Author](#author) |
+
+---
 
 ## Overview
 
 `terraform-aws-modular` is a hands-on reference for building and operating a small, production-shaped AWS environment with Terraform. Two independently deployed root modules sit on a shared network:
 
 | Application | Compute | Image source | Data and supporting services |
-| --- | --- | --- | --- |
+| :-- | :-- | :-- | :-- |
 | **App One** | Single EC2 instance in a public subnet | ECR repository `app-one` | Owns the VPC, ALB, S3 bucket, IAM role, SSM access |
 | **App Two** | Auto Scaling Group (1–2 instances) across both public subnets | ECR repository `app-two` | RDS PostgreSQL 16, Secrets Manager, S3, IAM role, SSM access |
 
@@ -47,14 +44,14 @@ App One owns the shared networking and load balancer. App Two is deliberately de
 
 The repository demonstrates reusable modules, environment-agnostic inputs with validations, S3-backed remote state with native locking, GitHub OIDC authentication, gated deployments, immutable container images, and automated validation in CI.
 
-The full stack has been deployed from this repository and verified end to end; see [Deployment Status](#deployment-status).
+---
 
 ## Deployment Status
 
-The **Terraform Infrastructure** workflow completed successfully for both stacks. App One was planned, approved through the `production` environment, and applied against the S3 remote backend; App Two was then planned, approved, and applied against the same shared VPC, ALB, and state bucket. The deployed environment was checked after the applies:
+The **Terraform Infrastructure** workflow completed successfully for both stacks. App One was planned, approved through the `production` environment, and applied against the S3 remote backend; App Two was then planned, approved, and applied against the same shared VPC, ALB, and state bucket.
 
 | Check | Result |
-| --- | --- |
+| :-- | :-- |
 | `Terraform Infrastructure` — saved plan, production approval, `terraform apply` | Passed for `app-one`, then `app-two` |
 | `app-one-alb` DNS — `/`, `/app-one`, `/app-one/health` | `200 OK` from App One |
 | `app-one-alb` DNS — `/app-two`, `/app-two/health` | `200 OK` from App Two through the priority-`20` listener rule |
@@ -65,7 +62,10 @@ The **Terraform Infrastructure** workflow completed successfully for both stacks
 
 App Two's `/db-health` endpoint is served on the container only (see [Testing](#testing)); the ALB does not rewrite paths, so it is not reachable at `/app-two/db-health`.
 
-Evidence from the deployment is captured in [`docs/`](docs): the deploy run and production approval, the applied plan, and the ALB endpoint checks.
+<details>
+<summary><b>Deployment evidence</b> — workflow run, production approval, and live endpoint checks</summary>
+
+<br/>
 
 ![Terraform deploy run](docs/terraform-deploy-run.png)
 *The `Terraform Infrastructure` workflow: plan, gated execution, and the recorded `production` approval.*
@@ -76,7 +76,13 @@ Evidence from the deployment is captured in [`docs/`](docs): the deploy run and 
 ![ALB endpoint tests](docs/alb-endpoint-tests.png)
 *Both applications answering through the live ALB DNS name after deployment.*
 
-> The stack is still deployed in this AWS account and incurs the charges listed in [Security and Cost](#security-and-cost); run the destroy workflow when it is no longer needed.
+</details>
+
+> [!WARNING]
+> The stack is still deployed in this AWS account and incurs the charges listed in [Security and Cost](#security-and-cost).
+> Run the destroy workflow when it is no longer needed.
+
+---
 
 ## Architecture
 
@@ -122,17 +128,19 @@ flowchart TB
 ### Request flow
 
 | Path | Routed to | Mechanism |
-| --- | --- | --- |
+| :-- | :-- | :-- |
 | `/`, `/app-one`, `/app-one/health` | App One target group | ALB default action (forward) |
 | `/app-two`, `/app-two/*` | App Two target group | Listener rule, priority `20` |
 | Any other unmatched path | App One target group | ALB default action |
 
 The ALB does not rewrite paths, so each Flask application exposes its own prefixed routes (`/app-one/...`, `/app-two/...`) plus unprefixed routes on the container port. The unprefixed `/health` seen through the ALB always belongs to App One, which owns the default action.
 
+---
+
 ## Technology Stack
 
 | Layer | Technology |
-| --- | --- |
+| :-- | :-- |
 | Infrastructure as code | Terraform `>= 1.10.0` (CI pins `1.17.1`), AWS provider `>= 5.0, < 6.0` |
 | Cloud platform | AWS: VPC, EC2, Auto Scaling, ALB, ECR, RDS, S3, IAM, Secrets Manager, CloudWatch, SSM |
 | Applications | Python 3.12, Flask `3.1.1`, Gunicorn `23.0.0`, psycopg2 `2.9.10` (App Two) |
@@ -140,6 +148,8 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 | CI/CD | GitHub Actions, GitHub OIDC, `aws-actions/*`, Docker Buildx, `dorny/paths-filter` |
 | Security scanning | Checkov (soft-fail, reports findings without blocking the pipeline) |
 | State | Amazon S3 backend with `use_lockfile = true` (native S3 locking, no DynamoDB) |
+
+---
 
 ## Key Features
 
@@ -154,12 +164,14 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 - **Hardened defaults** — IMDSv2 required, encrypted EBS/RDS/S3, S3 public access blocked with a TLS-only bucket policy, private RDS, ALB-restricted application ports.
 - **Operational visibility** — ALB health checks, ASG ELB health checks with a 300-second grace period, rolling instance refresh, CloudWatch CPU alarm, and enhanced monitoring.
 
+---
+
 ## Terraform Modules
 
 The repository contains nine reusable modules under `modules/`. Each is consumed by at least one application root module.
 
 | Module | Purpose | Primary resources |
-| --- | --- | --- |
+| :-- | :-- | :-- |
 | [`vpc`](modules/vpc) | VPC with paired public/private subnets across availability zones, internet gateway, optional NAT gateway | `aws_vpc`, `aws_subnet`, `aws_internet_gateway`, `aws_nat_gateway`, `aws_route_table` |
 | [`security-group`](modules/security-group) | Security group from declarative ingress/egress rule objects, with CIDR or source-SG rules | `aws_security_group` |
 | [`ec2`](modules/ec2) | Single EC2 instance with encrypted gp3 root volume and IMDSv2 enforcement | `aws_instance` |
@@ -170,11 +182,13 @@ The repository contains nine reusable modules under `modules/`. Each is consumed
 | [`rds`](modules/rds) | PostgreSQL instance with a managed master password and private DB subnet group | `aws_db_instance`, `aws_db_subnet_group` |
 | [`autoscale`](modules/autoscale) | Launch template, Auto Scaling Group, target-tracking policy, CloudWatch alarm, instance IAM role | `aws_launch_template`, `aws_autoscaling_group`, `aws_autoscaling_policy`, `aws_cloudwatch_metric_alarm` |
 
-Implementation details worth noting:
+**Implementation details worth noting**
 
 - **Deterministic target group names.** `modules/alb` derives the target group name from a hash of `target_port` and `vpc_id`. Those inputs force replacement, and a fixed name would collide with the old group during `create_before_destroy`. The hash lets the new group, listener move, and old group deletion complete in order.
 - **Validated inputs.** The VPC module enforces matching public/private subnet counts; the security-group module rejects rules without a CIDR or source SG and inverted port ranges; the RDS module requires a final snapshot identifier when snapshots are not skipped; `ecr_image_tag` rejects empty values and `latest`.
 - **Purchasing options kept minimal.** App One disables NAT gateways, so private subnets host only the database and have no outbound internet path.
+
+---
 
 ## AWS Infrastructure
 
@@ -191,6 +205,11 @@ App One runs a single `t3.micro` Ubuntu 24.04 instance (`app-one-web-server`) in
 
 App Two instances are created by the Auto Scaling Group from a launch template, use the same Ubuntu 24.04 AMI, and run in both public subnets. Instances receive an IAM instance profile created by the `autoscale` module (`app-two-ecr-role` / `app-two-instance-profile`) with ECR pull, SSM, and the scoped Secrets Manager permission.
 
+<details>
+<summary><b>Compute screenshots</b> — instance status checks and both stacks' instances</summary>
+
+<br/>
+
 ![EC2 instance and status checks](docs/ec2-instance-health-checks.png)
 *EC2 console after deployment, showing the application instance and its passing status checks.*
 
@@ -200,9 +219,21 @@ App Two instances are created by the Auto Scaling Group from a launch template, 
 ![App Two EC2 instance](docs/app-two-ec2-instance.png)
 *An App Two instance launched by `app-two-asg` in the shared VPC, attached to the App Two instance profile.*
 
+</details>
+
 ### Load Balancing
 
-App One creates the internet-facing `app-one-alb` in both public subnets with a single HTTP/80 listener. The default action forwards to the App One target group. App Two adds a second target group (`app-two-tg`) and a listener rule at priority `20` matching `/app-two` and `/app-two/*`. Both target groups use `GET /health` with a `200-399` matcher, 30-second interval, 5-second timeout, two healthy and three unhealthy thresholds, and a 30-second deregistration delay.
+App One creates the internet-facing `app-one-alb` in both public subnets with a single HTTP/80 listener. The default action forwards to the App One target group. App Two adds a second target group (`app-two-tg`) and a listener rule at priority `20` matching `/app-two` and `/app-two/*`.
+
+Both target groups use `GET /health` with a `200-399` matcher, 30-second interval, 5-second timeout, two healthy and three unhealthy thresholds, and a 30-second deregistration delay.
+
+![ALB endpoint tests](docs/alb-endpoint-tests.png)
+*Both applications answering through the ALB DNS name: `/app-one`, `/app-one/health`, `/app-two`, and `/app-two/health` all return `200 OK`.*
+
+<details>
+<summary><b>Load balancer screenshots</b> — listener rules and repeated route testing</summary>
+
+<br/>
 
 ![ALB overview](docs/alb-overview.png)
 *`app-one-alb` is internet-facing, spans both AZs, and forwards HTTP/80 to its target group by default.*
@@ -210,15 +241,19 @@ App One creates the internet-facing `app-one-alb` in both public subnets with a 
 ![ALB listener rules](docs/alb-listener-rules.png)
 *Listener and routing rules on the shared ALB, including the App Two path rule.*
 
-![ALB endpoint tests](docs/alb-endpoint-tests.png)
-*Both applications answering through the ALB DNS name: `/app-one`, `/app-one/health`, `/app-two`, and `/app-two/health` all return `200 OK`.*
-
 ![ALB route testing](docs/alb-route-testing.png)
 *Repeated requests through the shared ALB, confirming both path prefixes route to the correct target group.*
+
+</details>
 
 ### Auto Scaling
 
 `app-two-asg` has a desired capacity of 1, minimum 1, and maximum 2, with ELB health checks, a 300-second health-check grace period, a 300-second default cooldown, and a rolling `instance_refresh` (`min_healthy_percentage = 50`, `instance_warmup = 300`) so launch template changes replace instances without dropping below capacity. A target-tracking policy keeps average ASG CPU near the configured threshold, and a CloudWatch alarm reports sustained high CPU.
+
+<details>
+<summary><b>Auto Scaling screenshots</b> — capacity, launch template version, and AZ spread</summary>
+
+<br/>
 
 ![App Two ASG capacity](docs/app-two-asg-capacity.png)
 *App Two's Auto Scaling Group at desired capacity 1, scaling limits 1–2, with the launch template and public subnet.*
@@ -226,9 +261,13 @@ App One creates the internet-facing `app-one-alb` in both public subnets with a 
 ![App Two ASG launch template version 2](docs/app-two-asg-launch-template-v2.png)
 *The same group after a launch template update: version 2 is in use and instances are distributed across both AZs.*
 
+</details>
+
 ### Database
 
-App Two provisions `app-two-postgres`, a PostgreSQL 16 `db.t3.micro` instance in the private subnets. Storage is encrypted, 20 GiB gp3 with autoscaling to 100 GiB, backups are retained for one day, `publicly_accessible` is false, and the root module sets `deletion_protection = false` and `skip_final_snapshot = true` so repeat create/destroy cycles succeed. The master password is generated and stored by RDS in Secrets Manager (`manage_master_user_password = true`); no password is written to Terraform variables or state inputs.
+App Two provisions `app-two-postgres`, a PostgreSQL 16 `db.t3.micro` instance in the private subnets. Storage is encrypted, 20 GiB gp3 with autoscaling to 100 GiB, backups are retained for one day, `publicly_accessible` is false, and the root module sets `deletion_protection = false` and `skip_final_snapshot = true` so repeat create/destroy cycles succeed.
+
+The master password is generated and stored by RDS in Secrets Manager (`manage_master_user_password = true`); no password is written to Terraform variables or state inputs.
 
 ![RDS PostgreSQL instance](docs/rds-postgresql.png)
 *`app-two-postgres` is available, private, and exposes its master credentials ARN from Secrets Manager.*
@@ -249,6 +288,8 @@ Each application owns an ECR repository (`app-one`, `app-two`) with immutable ta
 ![ECR repositories](docs/ecr-repositories.png)
 *Private ECR repositories for both applications; the application repositories use immutable tags.*
 
+---
+
 ## Applications
 
 Both applications are Flask services served by Gunicorn on port `5000`, built from `python:3.12-slim`, and run as a non-root `appuser`. Each image defines a Docker `HEALTHCHECK` against `/health`.
@@ -258,7 +299,7 @@ Both applications are Flask services served by Gunicorn on port `5000`, built fr
 A stateless service that proves the EC2-and-ALB path. It exposes:
 
 | Endpoint | Response |
-| --- | --- |
+| :-- | :-- |
 | `/` | Application name, status, version, environment |
 | `/app-one`, `/app-one/` | Same payload as `/`, for requests forwarded with the path intact |
 | `/health` | `{"status": "healthy", "application": "App One"}` |
@@ -294,12 +335,14 @@ docker run --rm -p 5000:5000 -e APP_ENV=development app-one:local
 docker compose -f apps/app-two/compose.yaml up --build
 ```
 
+---
+
 ## CI/CD
 
 ### Workflows
 
 | Workflow | Trigger | Purpose |
-| --- | --- | --- |
+| :-- | :-- | :-- |
 | [`terraform-ci.yml`](.github/workflows/terraform-ci.yml) | Pull request or push to `main` | `terraform fmt -check -recursive -diff`, then `terraform init -backend=false` and `terraform validate` across 12 directories, then a Checkov scan |
 | [`terraform-plan.yml`](.github/workflows/terraform-plan.yml) | Push to `main` touching `modules/`, `apps/`, or `bootstrap/`; manual dispatch | Plans `app-one` and `app-two` in parallel using the plan role |
 | [`terraform-deploy.yml`](.github/workflows/terraform-deploy.yml) | Manual dispatch (`app`, `action`, `confirm`) | Generates a saved plan, gates execution on the `production` environment, verifies the plan's `app_name`, then applies the saved plan |
@@ -309,15 +352,16 @@ docker compose -f apps/app-two/compose.yaml up --build
 
 Formatting runs first; the validate matrix then covers `bootstrap`, all nine modules, and both application root modules. Checkov runs with `soft_fail: true`, so findings are reported in the run but do not fail the build.
 
+<details>
+<summary><b>CI screenshots</b> — Terraform CI, validation matrix, plans, and Docker publishing</summary>
+
+<br/>
+
 ![Terraform CI run](docs/terraform-ci-run.png)
 *Terraform CI: formatting, the validation matrix, and the Checkov scan completing successfully.*
 
 ![Terraform validation matrix](docs/terraform-validate-matrix.png)
 *A later CI run with all 12 validate jobs covering the modules and both application stacks.*
-
-### Plans
-
-`terraform-plan.yml` runs a matrix over both applications on pushes that affect infrastructure. The deploy workflow generates a plan separately, uploads it as a short-lived artifact, and shows the plan in the job log.
 
 ![Terraform Plan run](docs/terraform-plan-run.png)
 *Both application plans completing successfully in one matrix run.*
@@ -325,15 +369,21 @@ Formatting runs first; the validate matrix then covers `bootstrap`, all nine mod
 ![Terraform plan annotations](docs/terraform-plan-warnings.png)
 *Plan run annotations surfaced by GitHub; the warnings concern deprecated Node.js 20 action runtimes, not Terraform changes.*
 
-### Docker Image Publishing
-
-`docker-publish.yml` uses `dorny/paths-filter` so only the application that changed is rebuilt. Authentication uses the `github-actions-ecr-publisher` role through OIDC, and images are pushed with the commit SHA as the only tag, matching the immutable repositories.
-
 ![Docker publish change detection](docs/docker-publish-paths-filter.png)
 *Change detection deciding which application image to build.*
 
 ![Docker publish run](docs/docker-publish-run.png)
 *A successful publish run that records the commit SHA to use as `ecr_image_tag`.*
+
+</details>
+
+### Plans
+
+`terraform-plan.yml` runs a matrix over both applications on pushes that affect infrastructure. The deploy workflow generates a plan separately, uploads it as a short-lived artifact, and shows the plan in the job log.
+
+### Docker Image Publishing
+
+`docker-publish.yml` uses `dorny/paths-filter` so only the application that changed is rebuilt. Authentication uses the `github-actions-ecr-publisher` role through OIDC, and images are pushed with the commit SHA as the only tag, matching the immutable repositories.
 
 ### Infrastructure Deployment
 
@@ -343,6 +393,11 @@ The deploy workflow separates planning from execution:
 2. The `execute` job only runs when `confirm` is `yes`, uses the `production` environment with required reviewers, and assumes `github-actions-terraform-deploy`.
 3. Before applying, it renders the saved plan as JSON and compares the planned `app_name` with the dispatch input, refusing to apply a plan for the wrong application.
 4. `terraform apply tfplan` runs against exactly the reviewed plan.
+
+<details>
+<summary><b>Deployment screenshots</b> — dispatch inputs, approval gate, and destroy path</summary>
+
+<br/>
 
 ![Terraform deploy run](docs/terraform-deploy-run.png)
 *A completed infrastructure run: plan, gated execution, and the production approval recorded on the run.*
@@ -359,19 +414,28 @@ The deploy workflow separates planning from execution:
 ![Destroy workflow dispatch](docs/workflow-destroy-dispatch.png)
 *The same workflow supports `destroy`; the plan is generated with `-destroy` and applied after approval.*
 
+</details>
+
+---
+
 ## Remote State
 
 All root modules use the S3 backend `terraform-aws-modular-state-sherry-2026` in `us-east-1`, with server-side encryption enabled and `use_lockfile = true` for native S3 state locking (Terraform `>= 1.10`, no DynamoDB table).
 
 | Root module | State key |
-| --- | --- |
+| :-- | :-- |
 | `bootstrap` | `bootstrap/terraform.tfstate` |
 | `apps/app-one` | `apps/app-one/terraform.tfstate` |
 | `apps/app-two` | `apps/app-two/terraform.tfstate` |
 
-The bucket is created by `bootstrap` with versioning, AES256 default encryption, a full public access block, a TLS-only bucket policy, and `prevent_destroy`. Because `bootstrap` stores its own state in that bucket, apply it once with care; it is not part of routine deployments and should not be re-run blindly against an existing bucket.
+The bucket is created by `bootstrap` with versioning, AES256 default encryption, a full public access block, a TLS-only bucket policy, and `prevent_destroy`.
+
+> [!IMPORTANT]
+> `bootstrap` stores its own state in that bucket. Apply it once with care; it is not part of routine deployments and should not be re-run blindly against an existing bucket.
 
 Remote state means local `terraform apply` requires AWS credentials and access to the state bucket. For format and validate checks without backend access, use `terraform init -backend=false`.
+
+---
 
 ## Repository Structure
 
@@ -410,6 +474,8 @@ terraform-aws-modular/
 └── README.md
 ```
 
+---
+
 ## Prerequisites
 
 - An AWS account and credentials with permission to create the resources above (or the existing GitHub OIDC roles).
@@ -422,14 +488,17 @@ terraform-aws-modular/
 The deployment workflows assume these roles through GitHub OIDC:
 
 | Role | Used by | Trust condition |
-| --- | --- | --- |
+| :-- | :-- | :-- |
 | `github-actions-terraform-plan` | Plan job, standalone plan workflow | Environment `terraform-deployment` |
 | `github-actions-terraform-deploy` | Apply/destroy job | Environment `production` |
 | `github-actions-ecr-publisher` | Docker publish workflow | Branch `main` |
 
 Trust documents live in `iam/` (`plan-trust.json`, `deploy-trust.json`, `ecr-publisher-trust.json`) and accept both GitHub subject formats. `iam/terraform-state-access.json` grants state-object access, and `iam/terraform-deploy-iam-policy.json` allows the deploy role to manage only the application IAM roles and instance profiles. Apply them with the AWS CLI as documented in the files, using an administrator profile.
 
+> [!TIP]
 > **Porting to another account:** account-specific values are intentionally committed for this demo. Update the account ID in the workflow role ARNs, the three `bucket_name` defaults, the backend bucket name, and the OIDC trust subjects for your own repository before deploying elsewhere.
+
+---
 
 ## Deployment
 
@@ -473,6 +542,8 @@ Or dispatch **Terraform Infrastructure** with `app=app-two`. App Two creates its
 
 New image tags for an existing stack update the launch template or EC2 user data; the ASG performs a rolling refresh and the standalone instance is replaced.
 
+---
+
 ## Testing
 
 ```bash
@@ -495,7 +566,10 @@ curl -s localhost:5000/health            # container health
 curl -s localhost:5000/db-health         # PostgreSQL connectivity
 ```
 
-`/db-health` returns the PostgreSQL version when the container can reach RDS, `503 degraded` when credentials are missing, and `503 unhealthy` when the connection fails. `http://<alb-dns>/app-two/db-health` is not a valid check: the path reaches App Two unchanged and Flask returns `404`.
+`/db-health` returns the PostgreSQL version when the container can reach RDS, `503 degraded` when credentials are missing, and `503 unhealthy` when the connection fails.
+
+> [!NOTE]
+> `http://<alb-dns>/app-two/db-health` is not a valid check: the path reaches App Two unchanged and Flask returns `404`.
 
 Local checks used by CI:
 
@@ -505,6 +579,8 @@ for d in modules/* apps/* bootstrap; do
   (cd "$d" && terraform init -backend=false -input=false && terraform validate)
 done
 ```
+
+---
 
 ## Destruction Order
 
@@ -516,6 +592,8 @@ App Two depends on resources owned by App One, so it must be destroyed first.
 4. **State bucket** — `bootstrap` uses `prevent_destroy`; the state bucket is intentionally not part of application teardown.
 
 If `deletion_protection` was set to `true` on RDS, set it back to `false` and apply before destroying App Two. The default in `apps/app-two` is `false` for this reason.
+
+---
 
 ## Security and Cost
 
@@ -532,9 +610,11 @@ If `deletion_protection` was set to `true` on RDS, set it back to `false` and ap
 - **Supply-chain basics.** ECR immutable tags, scan on push, commit-SHA tagging, and least-privilege publisher policy.
 - **Bucket protections.** Public access blocked, TLS-only policy, versioning, and noncurrent-version expiry.
 
-Operational caveats to be aware of:
+**Operational caveats**
 
-- SSH ingress defaults to `0.0.0.0/0`; restrict `ssh_allowed_cidr` or leave `ssh_key_name` null and use SSM.
+> [!CAUTION]
+> SSH ingress defaults to `0.0.0.0/0`. Restrict `ssh_allowed_cidr`, or leave `ssh_key_name` null and use SSM.
+
 - There is no HTTPS listener, WAF, or custom domain; traffic is HTTP only.
 - Checkov runs with `soft_fail: true`, so findings do not block merges.
 - The plan and deploy roles rely on broad managed policies for resource management; the application-role permissions are narrow, but the deployment role itself is not fully least privilege.
@@ -543,14 +623,18 @@ Operational caveats to be aware of:
 
 The stack is sized for a demo account, but it is not free:
 
-- **ALB** — hourly charge plus LCU usage; the largest fixed cost.
-- **RDS** — `db.t3.micro` single-AZ with 20 GiB gp3 and one-day backups.
-- **EC2** — one `t3.micro` for App One and one to two for App Two.
-- **No NAT gateway** — App One sets `enable_nat_gateway = false`, avoiding the largest recurring networking charge.
-- **ECR and S3** — small image and object storage, with lifecycle rules limiting growth.
-- **CloudWatch** — one metric alarm and optional enhanced monitoring.
+| Resource | Cost driver |
+| :-- | :-- |
+| **ALB** | Hourly charge plus LCU usage; the largest fixed cost. |
+| **RDS** | `db.t3.micro` single-AZ with 20 GiB gp3 and one-day backups. |
+| **EC2** | One `t3.micro` for App One and one to two for App Two. |
+| **NAT gateway** | None — App One sets `enable_nat_gateway = false`, avoiding the largest recurring networking charge. |
+| **ECR and S3** | Small image and object storage, with lifecycle rules limiting growth. |
+| **CloudWatch** | One metric alarm and optional enhanced monitoring. |
 
 Destroy App Two and App One when the environment is not in use. RDS and the ALB dominate idle spend.
+
+---
 
 ## Future Improvements
 
@@ -564,12 +648,16 @@ Destroy App Two and App One when the environment is not in use. RDS and the ALB 
 - Add automated integration tests against the ALB endpoints after deployment.
 - Add WAF, access logging, and ALB deletion protection for internet-facing production use.
 
+---
+
 ## Author
 
 **Sherr31**
 
 - GitHub: [github.com/Sherr31](https://github.com/Sherr31)
 - Repository: [github.com/Sherr31/terraform-aws-modular](https://github.com/Sherr31/terraform-aws-modular)
+
+---
 
 ## Project Summary
 
