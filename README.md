@@ -15,6 +15,7 @@ Modular AWS infrastructure for two containerised applications that share a singl
 ## Table of Contents
 
 - [Overview](#overview)
+- [Deployment Status](#deployment-status)
 - [Architecture](#architecture)
 - [Technology Stack](#technology-stack)
 - [Key Features](#key-features)
@@ -45,6 +46,37 @@ Modular AWS infrastructure for two containerised applications that share a singl
 App One owns the shared networking and load balancer. App Two is deliberately dependent on it: it discovers the VPC, subnets, ALB, and ALB security group through Terraform data sources, then registers its own target group behind the shared ALB using a path-based listener rule. This mirrors a common platform pattern where one stack provides shared ingress and other stacks attach to it.
 
 The repository demonstrates reusable modules, environment-agnostic inputs with validations, S3-backed remote state with native locking, GitHub OIDC authentication, gated deployments, immutable container images, and automated validation in CI.
+
+The full stack has been deployed from this repository and verified end to end; see [Deployment Status](#deployment-status).
+
+## Deployment Status
+
+The **Terraform Infrastructure** workflow completed successfully for both stacks. App One was planned, approved through the `production` environment, and applied against the S3 remote backend; App Two was then planned, approved, and applied against the same shared VPC, ALB, and state bucket. The deployed environment was checked after the applies:
+
+| Check | Result |
+| --- | --- |
+| `Terraform Infrastructure` — saved plan, production approval, `terraform apply` | Passed for `app-one`, then `app-two` |
+| `app-one-alb` DNS — `/`, `/app-one`, `/app-one/health` | `200 OK` from App One |
+| `app-one-alb` DNS — `/app-two`, `/app-two/health` | `200 OK` from App Two through the priority-`20` listener rule |
+| `app-two-asg` | At desired capacity with healthy targets in `app-two-tg` |
+| `app-two-postgres` | Available, private, encrypted |
+| ECR image tags | Commit-SHA tags pinned in each stack's `ecr_image_tag` |
+| Terraform CI, Terraform Plan, Build and Push Docker Images | Passing |
+
+App Two's `/db-health` endpoint is served on the container only (see [Testing](#testing)); the ALB does not rewrite paths, so it is not reachable at `/app-two/db-health`.
+
+Evidence from the deployment is captured in [`docs/`](docs): the deploy run and production approval, the applied plan, and the ALB endpoint checks.
+
+![Terraform deploy run](docs/terraform-deploy-run.png)
+*The `Terraform Infrastructure` workflow: plan, gated execution, and the recorded `production` approval.*
+
+![Terraform apply in production](docs/terraform-apply-production.png)
+*A second successful deploy run applying a reviewed saved plan after approval.*
+
+![ALB endpoint tests](docs/alb-endpoint-tests.png)
+*Both applications answering through the live ALB DNS name after deployment.*
+
+> The stack is still deployed in this AWS account and incurs the charges listed in [Security and Cost](#security-and-cost); run the destroy workflow when it is no longer needed.
 
 ## Architecture
 
@@ -95,7 +127,7 @@ flowchart TB
 | `/app-two`, `/app-two/*` | App Two target group | Listener rule, priority `20` |
 | Any other unmatched path | App One target group | ALB default action |
 
-The ALB does not rewrite paths, so both Flask applications expose their prefixed routes (`/app-one/...`, `/app-two/...`) alongside unprefixed health endpoints.
+The ALB does not rewrite paths, so each Flask application exposes its own prefixed routes (`/app-one/...`, `/app-two/...`) plus unprefixed routes on the container port. The unprefixed `/health` seen through the ALB always belongs to App One, which owns the default action.
 
 ## Technology Stack
 
@@ -205,7 +237,7 @@ App Two provisions `app-two-postgres`, a PostgreSQL 16 `db.t3.micro` instance in
 
 Each application creates its own S3 bucket with versioning, AES256 default encryption, all public access blocked, bucket-owner-enforced ownership, a TLS-only bucket policy, and a lifecycle rule that expires noncurrent versions after 30 days. `force_destroy = false` protects objects from accidental deletion.
 
-The Terraform state bucket uses the same protections plus `prevent_destroy`.
+The Terraform state bucket is created by `bootstrap` with versioning, AES256 default encryption, a full public access block, a TLS-only bucket policy, and `prevent_destroy`; it does not use the application bucket's lifecycle or ownership-control settings.
 
 ![S3 buckets](docs/s3-buckets.png)
 *S3 buckets in the account, including the Terraform state bucket and the per-application buckets.*
@@ -237,7 +269,9 @@ A stateless service that proves the EC2-and-ALB path. It exposes:
 
 ### App Two
 
-Runs in the Auto Scaling Group and adds a PostgreSQL dependency. In addition to `/app-two`, `/app-two/`, `/app-two/health`, `/health`, `/ready`, `/info`, it exposes `/db-health`, which opens a short-lived `psycopg2` connection, runs `SELECT version()`, and returns the server version. Missing credentials return `503 degraded`; connection failures return `503 unhealthy` without leaking the exception.
+Runs in the Auto Scaling Group and adds a PostgreSQL dependency. In addition to `/app-two`, `/app-two/`, `/app-two/health`, `/health`, `/ready`, `/info`, it exposes `/db-health` on the container port, which opens a short-lived `psycopg2` connection, runs `SELECT version()`, and returns the server version. Missing credentials return `503 degraded`; connection failures return `503 unhealthy` without leaking the exception.
+
+Because the shared ALB forwards paths unchanged, `/db-health` exists only at the container root. Requests to `/app-two/db-health` reach the App Two target group but return `404` from Flask, so check the database endpoint from an instance over SSM.
 
 `/info` reports whether a database host and password are configured, without exposing either value.
 
@@ -399,6 +433,8 @@ Trust documents live in `iam/` (`plan-trust.json`, `deploy-trust.json`, `ecr-pub
 
 ## Deployment
 
+This is the sequence used for the successful deployment recorded in [Deployment Status](#deployment-status). Repeat it to rebuild the stack in another account, keeping App One ahead of App Two.
+
 ### 1. Configure inputs
 
 Set the SSH source CIDR to your own address in `apps/app-one/variables.tf` and `apps/app-two/variables.tf` (`ssh_allowed_cidr` defaults to `0.0.0.0/0`). Adjust `bucket_name` if the defaults are already taken globally.
@@ -422,7 +458,7 @@ Push a change under `apps/app-one/src/`, `apps/app-one/Dockerfile`, or `apps/app
 
 ### 4. Pin the image tags
 
-Set `ecr_image_tag` in `apps/app-one/variables.tf` or `apps/app-two/variables.tf` (or pass `-var="ecr_image_tag=<sha>"`) to the published SHA. The variable rejects empty tags and `latest`.
+Set `ecr_image_tag` in `apps/app-one/variables.tf` or `apps/app-two/variables.tf` (or pass `-var="ecr_image_tag=<sha>"`) to the published SHA. The variable rejects empty tags and `latest`. Both stacks currently pin the commit-SHA tag `02f727c4e297fe1d68dba8feb9539e30cacec871`.
 
 ### 5. Deploy App Two
 
@@ -447,19 +483,19 @@ curl -s "http://$ALB_DNS/"                   # App One default route
 curl -s "http://$ALB_DNS/app-one/health"     # App One health
 curl -s "http://$ALB_DNS/app-two/"           # App Two through the path rule
 curl -s "http://$ALB_DNS/app-two/health"     # App Two health
-curl -s "http://$ALB_DNS/app-two/db-health"  # PostgreSQL connectivity
 ```
 
-`/app-two/db-health` returns the PostgreSQL version when the container can reach RDS, and `503` when credentials are missing or the connection fails.
-
-For instance-level troubleshooting, connect through SSM (no inbound SSH required if `ssh_key_name` is null):
+The ALB does not rewrite paths, so test the database endpoint from inside an App Two instance rather than through the ALB. Connect through SSM (no inbound SSH is required when `ssh_key_name` is null):
 
 ```bash
-aws ssm start-session --target <instance-id>
-sudo tail -f /var/log/user-data.log   # bootstrap output
-docker ps                             # running container
-curl -s localhost:5000/health         # container health
+aws ssm start-session --target <app-two-instance-id>
+sudo tail -f /var/log/user-data.log      # bootstrap output
+docker ps                                # running container
+curl -s localhost:5000/health            # container health
+curl -s localhost:5000/db-health         # PostgreSQL connectivity
 ```
+
+`/db-health` returns the PostgreSQL version when the container can reach RDS, `503 degraded` when credentials are missing, and `503 unhealthy` when the connection fails. `http://<alb-dns>/app-two/db-health` is not a valid check: the path reaches App Two unchanged and Flask returns `404`.
 
 Local checks used by CI:
 
