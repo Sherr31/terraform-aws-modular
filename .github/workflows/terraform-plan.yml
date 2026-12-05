@@ -21,9 +21,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  discover:
+    name: Discover Application Roots
+    runs-on: ubuntu-latest
+
+    outputs:
+      apps: ${{ steps.find.outputs.apps }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find application root modules
+        id: find
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          apps=()
+          for dir in apps/*/; do
+            [ -f "${dir}main.tf" ] || continue
+            apps+=("$(basename "$dir")")
+          done
+
+          json="$(printf '%s\n' "${apps[@]:-}" | jq -R -s -c 'split("\n") | map(select(length > 0))')"
+          echo "apps=${json}" >> "$GITHUB_OUTPUT"
+          echo "Planning: ${json}" >> "$GITHUB_STEP_SUMMARY"
+
   plan:
     name: Plan ${{ matrix.app }}
     runs-on: ubuntu-latest
+    needs: discover
     timeout-minutes: 30
 
     environment:
@@ -32,9 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app:
-          - app-one
-          - app-two
+        app: ${{ fromJSON(needs.discover.outputs.apps) }}
 
     defaults:
       run:

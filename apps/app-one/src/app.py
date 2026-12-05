@@ -1,10 +1,16 @@
 
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 
-from flask import Flask, jsonify
+from flask import Flask, jsonify, send_from_directory
 
 app = Flask(__name__)
+
+# Static dashboard assets. They live under src/ui/ so they ship inside the image,
+# and are served on a prefixed route to keep every browser request inside
+# /app-one/* - the ALB does not rewrite paths.
+UI_DIR = Path(__file__).resolve().parent / "ui"
 
 APP_NAME = "App One"
 APP_VERSION = "1.1.0"
@@ -70,6 +76,17 @@ def ready():
         "status": "ready",
         "application": APP_NAME
     }), 200
+
+
+@app.route("/app-one/ui")
+@app.route("/app-one/ui/")
+def app_one_ui():
+    return send_from_directory(UI_DIR, "index.html")
+
+
+@app.route("/app-one/ui/<path:filename>")
+def app_one_ui_asset(filename):
+    return send_from_directory(UI_DIR, filename)
 
 
 if __name__ == "__main__":

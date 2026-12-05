@@ -130,8 +130,8 @@ flowchart TB
 
 | Path | Routed to | Mechanism |
 | :-- | :-- | :-- |
-| `/`, `/app-one`, `/app-one/health` | App One target group | ALB default action (forward) |
-| `/app-two`, `/app-two/*` | App Two target group | Listener rule, priority `20` |
+| `/`, `/app-one`, `/app-one/health`, `/app-one/ui` | App One target group | ALB default action (forward) |
+| `/app-two`, `/app-two/*` (including `/app-two/ui`) | App Two target group | Listener rule, priority `20` |
 | Any other unmatched path | App One target group | ALB default action |
 
 The ALB does not rewrite paths, so each Flask application exposes its own prefixed routes (`/app-one/...`, `/app-two/...`) plus unprefixed routes on the container port. The unprefixed `/health` seen through the ALB always belongs to App One, which owns the default action.
@@ -146,7 +146,7 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 | Cloud platform | AWS: VPC, EC2, Auto Scaling, ALB, ECR, RDS, S3, IAM, Secrets Manager, CloudWatch, SSM |
 | Applications | Python 3.12, Flask `3.1.1`, Gunicorn `23.0.0`, psycopg2 `2.9.10` (App Two) |
 | Containers | `python:3.12-slim`, non-root `appuser`, Docker `HEALTHCHECK`, Gunicorn with 2 workers |
-| CI/CD | GitHub Actions, GitHub OIDC, `aws-actions/*`, Docker Buildx, `dorny/paths-filter` |
+| CI/CD | GitHub Actions, GitHub OIDC, `aws-actions/*`, Docker Buildx, filesystem-based matrix discovery |
 | Security scanning | Checkov (soft-fail, reports findings without blocking the pipeline) |
 | State | Amazon S3 backend with `use_lockfile = true` (native S3 locking, no DynamoDB) |
 
@@ -154,8 +154,9 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 
 ## Key Features
 
-- **Nine reusable Terraform modules** with typed inputs, defaults, and `validation`/`precondition` guards.
+- **Eleven reusable Terraform modules** with typed inputs, defaults, and `validation`/`precondition` guards.
 - **Shared ALB, independent stacks** — App Two attaches to App One's ALB through a path-based listener rule instead of creating a second load balancer.
+- **Per-application dashboards** — each container serves a dependency-free HTML/CSS/JS page (`/app-one/ui`, `/app-two/ui`) that polls its own JSON routes, so verifying a deployment needs no external tooling.
 - **Immutable, commit-addressed images** — ECR tag immutability plus `ecr_image_tag` validation that rejects `latest`.
 - **No static AWS credentials** — three IAM roles assumed through GitHub OIDC, separated by environment and workflow purpose.
 - **Plan/apply separation** — the deploy workflow uploads a saved plan, applies exactly that plan, and refuses to run if the plan targets a different application.
@@ -169,7 +170,7 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 
 ## Terraform Modules
 
-The repository contains nine reusable modules under `modules/`. Each is consumed by at least one application root module.
+The repository contains eleven reusable modules under `modules/`. Each is consumed by at least one application root module.
 
 | Module | Purpose | Primary resources |
 | :-- | :-- | :-- |
@@ -178,6 +179,8 @@ The repository contains nine reusable modules under `modules/`. Each is consumed
 | [`ec2`](modules/ec2) | Single EC2 instance with encrypted gp3 root volume and IMDSv2 enforcement | `aws_instance` |
 | [`s3`](modules/s3) | Versioned, encrypted, private bucket with noncurrent-version expiry and TLS-only policy | `aws_s3_bucket`, `aws_s3_bucket_versioning`, `aws_s3_bucket_policy` |
 | [`iam-role`](modules/iam-role) | IAM role with managed policy attachments, inline policies, and optional instance profile | `aws_iam_role`, `aws_iam_role_policy`, `aws_iam_instance_profile` |
+| [`app-role`](modules/app-role) | Application runtime role with service trust, managed policy attachments, optional permissions boundary and EC2 instance profile | `aws_iam_role`, `aws_iam_role_policy_attachment`, `aws_iam_instance_profile` |
+| [`iam-policy`](modules/iam-policy) | Customer-managed IAM policy from a validated JSON document | `aws_iam_policy` |
 | [`alb`](modules/alb) | Internet-facing or internal ALB, HTTP listener, health-checked target group, path rules | `aws_lb`, `aws_lb_listener`, `aws_lb_target_group`, `aws_lb_listener_rule` |
 | [`ecr`](modules/ecr) | Immutable, scan-on-push repository with lifecycle rules | `aws_ecr_repository`, `aws_ecr_lifecycle_policy` |
 | [`rds`](modules/rds) | PostgreSQL instance with a managed master password and private DB subnet group | `aws_db_instance`, `aws_db_subnet_group` |
@@ -187,6 +190,7 @@ The repository contains nine reusable modules under `modules/`. Each is consumed
 
 - **Deterministic target group names.** `modules/alb` derives the target group name from a hash of `target_port` and `vpc_id`. Those inputs force replacement, and a fixed name would collide with the old group during `create_before_destroy`. The hash lets the new group, listener move, and old group deletion complete in order.
 - **Validated inputs.** The VPC module enforces matching public/private subnet counts; the security-group module rejects rules without a CIDR or source SG and inverted port ranges; the RDS module requires a final snapshot identifier when snapshots are not skipped; `ecr_image_tag` rejects empty values and `latest`.
+- **Reusable runtime IAM.** The `app-role` module owns the App Two EC2 role and instance profile; `iam-policy` creates its scoped ECR/Secrets Manager policy. The legacy `iam-role` interface remains available.
 - **Purchasing options kept minimal.** App One disables NAT gateways, so private subnets host only the database and have no outbound internet path.
 
 ---
@@ -305,15 +309,18 @@ A stateless service that proves the EC2-and-ALB path. It exposes:
 | `/app-one`, `/app-one/` | Same payload as `/`, for requests forwarded with the path intact |
 | `/health` | `{"status": "healthy", "application": "App One"}` |
 | `/app-one/health` | Same payload as `/health` |
+| `/app-one/ui`, `/app-one/ui/*` | Static dashboard (`index.html`, `styles.css`, `app.js`) served from `src/ui/` |
 | `/ready` | Readiness payload |
 | `/info` | Version, API version, environment, start time |
 | `/version` | Version and API version |
 
 ### App Two
 
-Runs in the Auto Scaling Group and adds a PostgreSQL dependency. In addition to `/app-two`, `/app-two/`, `/app-two/health`, `/health`, `/ready`, `/info`, it exposes `/db-health` on the container port, which opens a short-lived `psycopg2` connection, runs `SELECT version()`, and returns the server version. Missing credentials return `503 degraded`; connection failures return `503 unhealthy` without leaking the exception.
+Runs in the Auto Scaling Group and adds a PostgreSQL dependency. It exposes `/app-two`, `/app-two/`, `/app-two/health`, `/app-two/info`, and `/app-two/db-health`, plus the unprefixed `/`, `/health`, `/ready`, and `/info` on the container port. It also serves a static console at `/app-two/ui` (assets under `/app-two/ui/*`).
 
-Because the shared ALB forwards paths unchanged, `/db-health` exists only at the container root. Requests to `/app-two/db-health` reach the App Two target group but return `404` from Flask, so check the database endpoint from an instance over SSM.
+`/db-health` opens a short-lived `psycopg2` connection, runs `SELECT version()`, and returns the server version. Missing credentials return `503 degraded`; connection failures return `503 unhealthy` without leaking the exception.
+
+Every prefixed route is what the console and any browser use, because the shared ALB does not rewrite paths: an unprefixed request such as `/info` would fall through the App Two listener rule to App One's default action, so the prefixed aliases keep requests on this application.
 
 `/info` reports whether a database host and password are configured, without exposing either value.
 
@@ -332,8 +339,9 @@ Because the shared ALB forwards paths unchanged, `/db-health` exists only at the
 docker build -t app-one:local apps/app-one
 docker run --rm -p 5000:5000 -e APP_ENV=development app-one:local
 
-# App Two (compose supplies local development database settings)
+# App Two (compose starts PostgreSQL 16 alongside the app and waits for it)
 docker compose -f apps/app-two/compose.yaml up --build
+curl -s http://localhost:5002/db-health   # container-level database check
 ```
 
 ---
@@ -344,14 +352,17 @@ docker compose -f apps/app-two/compose.yaml up --build
 
 | Workflow | Trigger | Purpose |
 | :-- | :-- | :-- |
-| [`terraform-ci.yml`](.github/workflows/terraform-ci.yml) | Pull request or push to `main` | `terraform fmt -check -recursive -diff`, then `terraform init -backend=false` and `terraform validate` across 12 directories, then a Checkov scan |
-| [`terraform-plan.yml`](.github/workflows/terraform-plan.yml) | Push to `main` touching `modules/`, `apps/`, or `bootstrap/`; manual dispatch | Plans `app-one` and `app-two` in parallel using the plan role |
-| [`terraform-deploy.yml`](.github/workflows/terraform-deploy.yml) | Manual dispatch (`app`, `action`, `confirm`) | Generates a saved plan, gates execution on the `production` environment, verifies the plan's `app_name`, then applies the saved plan |
-| [`docker-publish.yml`](.github/workflows/docker-publish.yml) | Push to `main` touching application source or Dockerfiles | Detects which app changed, builds and pushes `app-one:<sha>` and/or `app-two:<sha>` with Buildx and GitHub Actions cache |
+| [`app-tests.yml`](.github/workflows/app-tests.yml) | Pull request or push to `main` touching `apps/**` | Installs each app's `requirements-dev.txt` and runs its `pytest` smoke suite on Python 3.12 |
+| [`terraform-ci.yml`](.github/workflows/terraform-ci.yml) | Pull request or push to `main` | `terraform fmt -check -recursive -diff`, then `terraform init -backend=false` and `terraform validate` across every discovered directory, then a Checkov scan |
+| [`terraform-plan.yml`](.github/workflows/terraform-plan.yml) | Push to `main` touching `modules/`, `apps/`, or `bootstrap/`; manual dispatch | Discovers the roots under `apps/` and plans them in parallel using the plan role |
+| [`terraform-deploy.yml`](.github/workflows/terraform-deploy.yml) | Manual dispatch (`app`, `action`, `confirm`) | Validates the `app` input against `apps/`, generates a saved plan, gates execution on the `production` environment, verifies the plan's `app_name`, then applies the saved plan |
+| [`docker-publish.yml`](.github/workflows/docker-publish.yml) | Push to `main` touching application source or Dockerfiles | Diffs the push to find changed applications, then builds and pushes `<app>:<sha>` for each in a matrix with Buildx and GitHub Actions cache |
 
 ### Validation in CI
 
-Formatting runs first; the validate matrix then covers `bootstrap`, all nine modules, and both application root modules. Checkov runs with `soft_fail: true`, so findings are reported in the run but do not fail the build.
+Formatting runs first. A discovery job then builds the validate matrix from the filesystem: `bootstrap`, every `modules/*` and `apps/*` directory that contains a `main.tf`. Adding a module or an application root extends CI with no workflow edit. Checkov runs with `soft_fail: true`, so findings are reported in the run but do not fail the build.
+
+Application behaviour is validated separately: `app-tests.yml` runs each app's `pytest` suite, which exercises every route the ALB and Docker `HEALTHCHECK` depend on, including App Two's credential-missing `/db-health` response. The suite needs no database.
 
 <details>
 <summary><b>CI screenshots</b> — Terraform CI, validation matrix, plans, and Docker publishing</summary>
@@ -362,7 +373,7 @@ Formatting runs first; the validate matrix then covers `bootstrap`, all nine mod
 *Terraform CI: formatting, the validation matrix, and the Checkov scan completing successfully.*
 
 ![Terraform validation matrix](docs/terraform-validate-matrix.png)
-*A later CI run with all 12 validate jobs covering the modules and both application stacks.*
+*A later CI run with the validate matrix covering every module and both application stacks.*
 
 ![Terraform Plan run](docs/terraform-plan-run.png)
 *Both application plans completing successfully in one matrix run.*
@@ -380,11 +391,11 @@ Formatting runs first; the validate matrix then covers `bootstrap`, all nine mod
 
 ### Plans
 
-`terraform-plan.yml` runs a matrix over both applications on pushes that affect infrastructure. The deploy workflow generates a plan separately, uploads it as a short-lived artifact, and shows the plan in the job log.
+`terraform-plan.yml` discovers the roots under `apps/` and plans each in a matrix on pushes that affect infrastructure. The deploy workflow generates a plan separately, uploads it as a short-lived artifact, and shows the plan in the job log.
 
 ### Docker Image Publishing
 
-`docker-publish.yml` uses `dorny/paths-filter` so only the application that changed is rebuilt. Authentication uses the `github-actions-ecr-publisher` role through OIDC, and images are pushed with the commit SHA as the only tag, matching the immutable repositories.
+`docker-publish.yml` diffs the push against `github.event.before` (falling back to `HEAD~1`, or to building every application when there is no usable base) and rebuilds only applications whose `src/`, `Dockerfile`, or `requirements.txt` changed. Each changed application is then built by the same matrix job, so a new app with a `Dockerfile` needs no workflow edit. Authentication uses the `github-actions-ecr-publisher` role through OIDC, and images are pushed with the commit SHA as the only tag, matching the immutable repositories.
 
 ### Infrastructure Deployment
 
@@ -394,6 +405,7 @@ The deploy workflow separates planning from execution:
 2. The `execute` job only runs when `confirm` is `yes`, uses the `production` environment with required reviewers, and assumes `github-actions-terraform-deploy`.
 3. Before applying, it renders the saved plan as JSON and compares the planned `app_name` with the dispatch input, refusing to apply a plan for the wrong application.
 4. `terraform apply tfplan` runs against exactly the reviewed plan.
+5. On a deploy, a smoke test polls `/app-one/health` or `/app-two/health` through the shared ALB for up to five minutes and fails the run if the endpoint never returns `200`. Destroy runs skip the check.
 
 <details>
 <summary><b>Deployment screenshots</b> — dispatch inputs, approval gate, and destroy path</summary>
@@ -407,7 +419,7 @@ The deploy workflow separates planning from execution:
 *A second deploy run applying a saved plan after production approval.*
 
 ![Deploy workflow dispatch](docs/workflow-deploy-dispatch.png)
-*Manual dispatch inputs for a deploy: application, action, and explicit confirmation.*
+*Manual dispatch inputs for a deploy: application, action, and explicit confirmation. The application field is now free text, validated against `apps/` at run time.*
 
 ![Production approval](docs/github-production-approval.png)
 *The `production` environment holding the `execute` job until a reviewer approves it.*
@@ -443,6 +455,7 @@ Remote state means local `terraform apply` requires AWS credentials and access t
 ```text
 terraform-aws-modular/
 ├── .github/workflows/
+│   ├── app-tests.yml             # pytest smoke suite for both apps
 │   ├── docker-publish.yml        # Build and push SHA-tagged images to ECR
 │   ├── terraform-ci.yml          # Format, validate matrix, Checkov
 │   ├── terraform-deploy.yml      # Manual plan/apply/destroy with approval gate
@@ -452,12 +465,18 @@ terraform-aws-modular/
 │   │   ├── Dockerfile
 │   │   ├── compose.yaml
 │   │   ├── main.tf
-│   │   └── src/app.py
+│   │   ├── requirements-dev.txt
+│   │   ├── src/app.py
+│   │   ├── src/ui/            # Static dashboard served at /app-one/ui
+│   │   └── tests/test_app.py
 │   └── app-two/                  # Root module: ASG, RDS, ECR, S3, ALB rule
 │       ├── Dockerfile
-│       ├── compose.yaml
+│       ├── compose.yaml          # App plus a local PostgreSQL 16 service
 │       ├── main.tf
-│       └── src/app.py
+│       ├── requirements-dev.txt
+│       ├── src/app.py
+│       ├── src/ui/            # Static console served at /app-two/ui
+│       └── tests/test_app.py
 ├── bootstrap/                    # State bucket and existing OIDC/role lookups
 ├── docs/                         # Architecture and deployment screenshots
 ├── iam/                          # Trust policies and deploy-role permissions
@@ -484,7 +503,7 @@ terraform-aws-modular/
 - AWS CLI v2 for bootstrap and manual verification.
 - Docker, only for building images locally.
 - A GitHub repository with OIDC configured and the three roles described below.
-- Optional: an existing EC2 key pair if SSH access is required; otherwise SSM Session Manager is the only access path.
+- Optional: an existing EC2 key pair *and* a restricted `ssh_allowed_cidr` if SSH access is required; otherwise SSM Session Manager is the only access path, because no `22/tcp` ingress rule is created by default.
 
 The deployment workflows assume these roles through GitHub OIDC:
 
@@ -507,7 +526,7 @@ This is the sequence used for the successful deployment recorded in [Deployment 
 
 ### 1. Configure inputs
 
-Set the SSH source CIDR to your own address in `apps/app-one/variables.tf` and `apps/app-two/variables.tf` (`ssh_allowed_cidr` defaults to `0.0.0.0/0`). Adjust `bucket_name` if the defaults are already taken globally.
+Set `ssh_allowed_cidr` only if SSH is required. It defaults to `null`, so no `22/tcp` rule is created and instances are reached through SSM Session Manager. Variable validation rejects `0.0.0.0/0`, so an existing deployment that opened port 22 to the world loses that rule on its next apply. Set it to a single trusted CIDR, or leave `ssh_key_name` null and use SSM. Adjust `bucket_name` if the defaults are already taken globally.
 
 ### 2. Deploy App One
 
@@ -520,7 +539,7 @@ terraform plan -out=tfplan
 terraform apply tfplan
 ```
 
-Or run **Terraform Infrastructure** with `app=app-one`, `action=deploy`, `confirm=yes`, then approve the `production` deployment.
+Or run **Terraform Infrastructure** with `app=app-one`, `action=deploy`, `confirm=yes`, then approve the `production` deployment. The application field is free text and is validated against `apps/<app>/main.tf` before any AWS credential is assumed, so a new stack needs no workflow change.
 
 ### 3. Publish application images
 
@@ -553,11 +572,14 @@ ALB_DNS=$(terraform -chdir=apps/app-one output -raw alb_dns_name)
 
 curl -s "http://$ALB_DNS/"                   # App One default route
 curl -s "http://$ALB_DNS/app-one/health"     # App One health
+curl -s "http://$ALB_DNS/app-one/ui"         # App One dashboard (HTML)
 curl -s "http://$ALB_DNS/app-two/"           # App Two through the path rule
 curl -s "http://$ALB_DNS/app-two/health"     # App Two health
+curl -s "http://$ALB_DNS/app-two/ui"         # App Two console (HTML)
+curl -s "http://$ALB_DNS/app-two/db-health"  # App Two PostgreSQL check
 ```
 
-The ALB does not rewrite paths, so test the database endpoint from inside an App Two instance rather than through the ALB. Connect through SSM (no inbound SSH is required when `ssh_key_name` is null):
+The prefixed routes keep traffic on App Two, so `/app-two/db-health` is reachable through the ALB. To inspect the container directly instead, connect through SSM (no inbound SSH is required when `ssh_key_name` is null):
 
 ```bash
 aws ssm start-session --target <app-two-instance-id>
@@ -570,7 +592,15 @@ curl -s localhost:5000/db-health         # PostgreSQL connectivity
 `/db-health` returns the PostgreSQL version when the container can reach RDS, `503 degraded` when credentials are missing, and `503 unhealthy` when the connection fails.
 
 > [!NOTE]
-> `http://<alb-dns>/app-two/db-health` is not a valid check: the path reaches App Two unchanged and Flask returns `404`.
+> Prefixed routes are the only ALB-safe ones. An unprefixed path such as `http://<alb-dns>/info` does not match the `/app-two/*` listener rule, so the default action answers it with App One's payload rather than App Two's.
+
+Application tests (what `app-tests.yml` runs):
+
+```bash
+for app in app-one app-two; do
+  (cd "apps/$app" && pip install -r requirements-dev.txt && pytest -q)
+done
+```
 
 Local checks used by CI:
 
@@ -606,15 +636,15 @@ If `deletion_protection` was set to `true` on RDS, set it back to `false` and ap
 - **Instance metadata hardening.** IMDSv2 is required with a hop limit of 1 on both EC2 and the launch template.
 - **Encryption at rest.** gp3 root volumes, RDS storage, S3 objects, and Terraform state are encrypted.
 - **Private data tier.** RDS is not publicly accessible; port `5432` is open only to the App Two security group.
-- **Restricted application ports.** Port `5000` accepts traffic only from the ALB security group; public ingress is limited to port `80` on the ALB (plus SSH, which is configurable and covered below).
+- **Restricted application ports.** Port `5000` accepts traffic only from the ALB security group; public ingress is limited to port `80` on the ALB. No `22/tcp` rule exists unless `ssh_allowed_cidr` is set, and `0.0.0.0/0` is rejected.
 - **No secrets in logs.** Database credentials are retrieved with `set +x` active and are not expanded into traced commands.
 - **Supply-chain basics.** ECR immutable tags, scan on push, commit-SHA tagging, and least-privilege publisher policy.
 - **Bucket protections.** Public access blocked, TLS-only policy, versioning, and noncurrent-version expiry.
 
 **Operational caveats**
 
-> [!CAUTION]
-> SSH ingress defaults to `0.0.0.0/0`. Restrict `ssh_allowed_cidr`, or leave `ssh_key_name` null and use SSM.
+> [!IMPORTANT]
+> SSH ingress is opt-in. `ssh_allowed_cidr` defaults to `null`, variable validation rejects `0.0.0.0/0`, and with no CIDR set the security groups contain no `22/tcp` rule at all — access is through SSM Session Manager. A deployment that previously opened port 22 to the world has that rule removed by its next `terraform apply`.
 
 - There is no HTTPS listener, WAF, or custom domain; traffic is HTTP only.
 - Checkov runs with `soft_fail: true`, so findings do not block merges.
@@ -662,4 +692,4 @@ Destroy App Two and App One when the environment is not in use. RDS and the ALB 
 
 ## Project Summary
 
-`terraform-aws-modular` provisions a two-application AWS environment entirely with Terraform, using nine reusable modules to build a shared VPC and Application Load Balancer in one stack and an Auto Scaling Group with private RDS PostgreSQL, managed secrets, S3, and ECR in another. Both Flask applications run as non-root Gunicorn containers on port 5000, receive immutable commit-tagged images from ECR, and are reachable through path-based ALB routing. GitHub Actions handles formatting, validation, Checkov scanning, pull-request and mainline plans, SHA-tagged image publishing, and a manually approved deploy/destroy workflow that authenticates through OIDC and applies a reviewed saved plan against S3 remote state with native locking. The project demonstrates modular infrastructure design, secure credential handling, gated CI/CD, and operating a dependent multi-stack AWS deployment end to end.
+`terraform-aws-modular` provisions a two-application AWS environment entirely with Terraform, using eleven reusable modules to build a shared VPC and Application Load Balancer in one stack and an Auto Scaling Group with private RDS PostgreSQL, managed secrets, S3, and ECR in another. Both Flask applications run as non-root Gunicorn containers on port 5000, receive immutable commit-tagged images from ECR, and are reachable through path-based ALB routing. GitHub Actions handles formatting, validation, Checkov scanning, pull-request and mainline plans, SHA-tagged image publishing, and a manually approved deploy/destroy workflow that authenticates through OIDC and applies a reviewed saved plan against S3 remote state with native locking. The project demonstrates modular infrastructure design, secure credential handling, gated CI/CD, and operating a dependent multi-stack AWS deployment end to end.

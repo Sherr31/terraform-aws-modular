@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>App Two · ASG + RDS PostgreSQL</title>
+  <link rel="stylesheet" href="/app-two/ui/styles.css">
+</head>
+<body>
+  <header class="masthead">
+    <p class="eyebrow">terraform-aws-modular · app-two</p>
+    <h1>Auto Scaling instances with a private PostgreSQL database</h1>
+    <p class="lede">
+      This page is served by whichever App Two instance the load balancer picked,
+      and it queries that container's own routes — including a live
+      <code>SELECT version()</code> against RDS.
+    </p>
+    <div class="controls">
+      <span id="status-pill" class="pill pill--pending">checking…</span>
+      <button id="refresh" type="button">Refresh now</button>
+      <button id="check-db" type="button" class="secondary">Check database</button>
+      <span class="muted">updated <span id="updated">never</span></span>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <h2>Application</h2>
+      <dl class="cards" id="summary">
+        <div class="card"><dt>Application</dt><dd data-field="application">—</dd></div>
+        <div class="card"><dt>Version</dt><dd data-field="version">—</dd></div>
+        <div class="card"><dt>Environment</dt><dd data-field="environment">—</dd></div>
+        <div class="card"><dt>Started at</dt><dd data-field="started_at">—</dd></div>
+      </dl>
+    </section>
+
+    <section>
+      <h2>Database</h2>
+      <dl class="cards">
+        <div class="card"><dt>Status</dt><dd id="db-status">unknown</dd></div>
+        <div class="card"><dt>Server version</dt><dd id="db-version">—</dd></div>
+        <div class="card"><dt>Credentials</dt><dd id="db-config">unknown</dd></div>
+      </dl>
+      <p class="muted">
+        <code>503 degraded</code> means no credentials reached the container;
+        <code>503 unhealthy</code> means the connection to RDS failed. Neither
+        response exposes the exception.
+      </p>
+    </section>
+
+    <section>
+      <h2>Endpoints</h2>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Request</th>
+            <th scope="col">Status</th>
+            <th scope="col">Latency</th>
+            <th scope="col">Response</th>
+          </tr>
+        </thead>
+        <tbody id="endpoint-rows"></tbody>
+      </table>
+    </section>
+
+    <section class="note">
+      <h2>Where these answers come from</h2>
+      <ul>
+        <li>The listener rule at priority <code>20</code> sends <code>/app-two/*</code> to this target group, so every request here stays on App Two.</li>
+        <li>The database host, user, and password are injected at boot from Secrets Manager, never baked into the image.</li>
+        <li>Port <code>5432</code> is open only to the App Two security group, so this is the shortest path to prove the data tier works.</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="muted">
+    Auto-refreshes every 20 seconds. Data source: <code>/app-two/info</code>,
+    <code>/app-two/health</code>, <code>/app-two/db-health</code>.
+  </footer>
+
+  <script src="/app-two/ui/app.js" defer></script>
+</body>
+</html>

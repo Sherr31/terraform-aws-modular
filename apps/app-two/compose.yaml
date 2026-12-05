@@ -8,9 +8,34 @@ services:
       - "5002:5000"
     environment:
       APP_ENV: development
-      DB_HOST: localhost
+      # Resolves to the "db" service on the compose network. "localhost" inside
+      # this container would be the container itself and never reach PostgreSQL.
+      DB_HOST: db
       DB_PORT: "5432"
       DB_NAME: appdb
       DB_USER: dbadmin
       DB_PASSWORD: devpassword
+    depends_on:
+      db:
+        condition: service_healthy
     restart: unless-stopped
+
+  db:
+    image: postgres:16
+    container_name: app-two-db
+    environment:
+      POSTGRES_DB: appdb
+      POSTGRES_USER: dbadmin
+      POSTGRES_PASSWORD: devpassword
+    volumes:
+      - app-two-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dbadmin -d appdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  app-two-db-data:

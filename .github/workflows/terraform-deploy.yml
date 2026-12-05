@@ -4,12 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       app:
-        description: Select application
+        description: Application root module under apps/ (for example app-one)
         required: true
-        type: choice
-        options:
-          - app-one
-          - app-two
+        type: string
 
       action:
         description: Select infrastructure action
@@ -41,9 +38,39 @@ env:
   TF_IN_AUTOMATION: true
 
 jobs:
+  # The application is free text so a new stack needs no workflow edit. It is
+  # validated here instead of in a hardcoded choice list, and checked against the
+  # filesystem before any AWS credential is assumed.
+  validate:
+    name: Validate Selected Application
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify the application root exists
+        shell: bash
+        env:
+          APP: ${{ inputs.app }}
+        run: |
+          set -euo pipefail
+
+          if ! [[ "$APP" =~ ^[A-Za-z0-9_-]+$ ]]; then
+            echo "::error::'$APP' is not a valid application name."
+            exit 1
+          fi
+
+          if [ ! -f "apps/$APP/main.tf" ]; then
+            echo "::error::'$APP' has no apps/$APP/main.tf. Refusing to plan."
+            echo "Available applications: $(cd apps && ls -d */ | tr -d '/' | tr '\n' ' ')"
+            exit 1
+          fi
+
   plan:
     name: Generate Terraform Plan
     runs-on: ubuntu-latest
+    needs: validate
     timeout-minutes: 30
 
     environment: terraform-deployment
@@ -171,3 +198,38 @@ jobs:
 
       - name: Execute saved plan
         run: terraform apply -input=false -no-color -auto-approve tfplan
+
+      # Confirms the deployed stack actually serves traffic, not just that the
+      # apply succeeded. A fresh instance needs time to boot and pass its first
+      # health check, so the endpoint is polled for up to five minutes.
+      - name: Smoke test deployed application
+        if: ${{ inputs.action == 'deploy' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          alb_dns="$(terraform output -raw alb_dns_name)"
+
+          if [ "${{ inputs.app }}" = "app-two" ]; then
+            health_path="/app-two/health"
+          else
+            health_path="/app-one/health"
+          fi
+
+          url="http://${alb_dns}${health_path}"
+          echo "Waiting for ${url} to return 200"
+
+          for attempt in $(seq 1 20); do
+            status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${url}" || true)"
+
+            if [ "${status}" = "200" ]; then
+              echo "::notice::${url} returned 200 on attempt ${attempt}"
+              exit 0
+            fi
+
+            echo "Attempt ${attempt}/20: ${status:-no response}"
+            sleep 15
+          done
+
+          echo "::error::${url} did not return 200 within five minutes."
+          exit 1

@@ -56,13 +56,18 @@ variable "aws_region" {
 }
 
 variable "ssh_allowed_cidr" {
-  description = "CIDR allowed to reach the instance on port 22/tcp; restrict this to your own IP in shared accounts"
+  description = "Optional CIDR allowed to reach the instance on port 22/tcp; leave null for no SSH ingress (SSM Session Manager only) and set it to a single trusted address when SSH is required"
   type        = string
-  default     = "0.0.0.0/0"
+  default     = null
 
   validation {
-    condition     = can(cidrhost(var.ssh_allowed_cidr, 0))
-    error_message = "ssh_allowed_cidr must be a valid IPv4 CIDR block."
+    condition     = var.ssh_allowed_cidr == null || can(cidrhost(var.ssh_allowed_cidr, 0))
+    error_message = "ssh_allowed_cidr must be null or a valid IPv4 CIDR block."
+  }
+
+  validation {
+    condition     = var.ssh_allowed_cidr != "0.0.0.0/0"
+    error_message = "Refusing to open port 22/tcp to every address; use SSM Session Manager or a specific CIDR."
   }
 }
 

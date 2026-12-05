@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>App One · EC2 behind the shared ALB</title>
+  <link rel="stylesheet" href="/app-one/ui/styles.css">
+</head>
+<body>
+  <header class="masthead">
+    <p class="eyebrow">terraform-aws-modular · app-one</p>
+    <h1>One EC2 instance behind the shared load balancer</h1>
+    <p class="lede">
+      Every value below is read from this container's own JSON endpoints by your
+      browser, through the same <code>/app-one</code> path prefix that routed this
+      page to the instance.
+    </p>
+    <div class="controls">
+      <span id="status-pill" class="pill pill--pending">checking…</span>
+      <button id="refresh" type="button">Refresh now</button>
+      <span class="muted">updated <span id="updated">never</span></span>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <h2>Container</h2>
+      <dl class="cards" id="summary">
+        <div class="card"><dt>Application</dt><dd data-field="application">—</dd></div>
+        <div class="card"><dt>Version</dt><dd data-field="version">—</dd></div>
+        <div class="card"><dt>API version</dt><dd data-field="api_version">—</dd></div>
+        <div class="card"><dt>Environment</dt><dd data-field="environment">—</dd></div>
+        <div class="card"><dt>Started at</dt><dd data-field="started_at">—</dd></div>
+      </dl>
+    </section>
+
+    <section>
+      <h2>Endpoints</h2>
+      <p class="muted">
+        App One owns the ALB's default action, so both the prefixed and the
+        unprefixed routes resolve to this instance.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Request</th>
+            <th scope="col">Status</th>
+            <th scope="col">Latency</th>
+            <th scope="col">Response</th>
+          </tr>
+        </thead>
+        <tbody id="endpoint-rows"></tbody>
+      </table>
+    </section>
+
+    <section class="note">
+      <h2>What this page proves</h2>
+      <ul>
+        <li>The container is serving traffic through <code>app-one-alb</code>, not just passing its Docker health check.</li>
+        <li>Path-based routing leaves the prefix intact: nothing rewrites <code>/app-one/*</code>.</li>
+        <li>The image tag pinned in <code>ecr_image_tag</code> is the one answering right now.</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="muted">
+    Auto-refreshes every 20 seconds. Data source: <code>/info</code>, <code>/app-one/health</code>.
+  </footer>
+
+  <script src="/app-one/ui/app.js" defer></script>
+</body>
+</html>

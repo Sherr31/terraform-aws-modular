@@ -72,23 +72,29 @@ module "ec2_security_group" {
   description = "Allow container traffic from the ALB only"
   vpc_id      = module.vpc.vpc_id
 
-  ingress_rules = [
-    {
-      description  = "Application port from the ALB"
-      from_port    = 5000
-      to_port      = 5000
-      protocol     = "tcp"
-      cidr_blocks  = []
-      source_sg_id = module.alb_security_group.security_group_id
-    },
-    {
-      description = "SSH access from the allowed CIDR"
-      from_port   = 22
-      to_port     = 22
-      protocol    = "tcp"
-      cidr_blocks = [var.ssh_allowed_cidr]
-    }
-  ]
+  # SSH is opt-in: with ssh_allowed_cidr = null (the default) no 22/tcp rule is
+  # created at all and instances are reached through SSM Session Manager.
+  ingress_rules = concat(
+    [
+      {
+        description  = "Application port from the ALB"
+        from_port    = 5000
+        to_port      = 5000
+        protocol     = "tcp"
+        cidr_blocks  = []
+        source_sg_id = module.alb_security_group.security_group_id
+      }
+    ],
+    var.ssh_allowed_cidr == null ? [] : [
+      {
+        description = "SSH access from ssh_allowed_cidr"
+        from_port   = 22
+        to_port     = 22
+        protocol    = "tcp"
+        cidr_blocks = [var.ssh_allowed_cidr]
+      }
+    ]
+  )
 
   egress_rules = [
     {

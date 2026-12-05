@@ -1,0 +1,81 @@
+name: Application Tests
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "apps/**"
+      - ".github/workflows/app-tests.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/**"
+      - ".github/workflows/app-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  discover:
+    name: Discover Applications
+    runs-on: ubuntu-latest
+
+    outputs:
+      apps: ${{ steps.find.outputs.apps }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find applications with tests
+        id: find
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          apps=()
+          for dir in apps/*/; do
+            [ -d "${dir}tests" ] || continue
+            apps+=("$(basename "$dir")")
+          done
+
+          json="$(printf '%s\n' "${apps[@]:-}" | jq -R -s -c 'split("\n") | map(select(length > 0))')"
+          echo "apps=${json}" >> "$GITHUB_OUTPUT"
+          echo "Applications under test: ${json}" >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    name: Test ${{ matrix.app }}
+    runs-on: ubuntu-latest
+    needs: discover
+
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.discover.outputs.apps) }}
+
+    defaults:
+      run:
+        working-directory: apps/${{ matrix.app }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/${{ matrix.app }}/requirements-dev.txt
+
+      - name: Install test dependencies
+        run: pip install --disable-pip-version-check -r requirements-dev.txt
+
+      - name: Run tests
+        run: pytest -q

@@ -2,14 +2,20 @@
 import os
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 
 import psycopg2
-from flask import Flask, jsonify
+from flask import Flask, jsonify, send_from_directory
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
+
+# Static console assets. They live under src/ui/ so they ship inside the image,
+# and every route is prefixed with /app-two so requests stay on the listener
+# rule that belongs to this application.
+UI_DIR = Path(__file__).resolve().parent / "ui"
 
 APP_NAME = "App Two"
 APP_VERSION = "1.1.0"
@@ -64,6 +70,7 @@ def ready():
 
 
 @app.route("/info")
+@app.route("/app-two/info")
 def info():
     return jsonify({
         "application": APP_NAME,
@@ -75,6 +82,7 @@ def info():
 
 
 @app.route("/db-health")
+@app.route("/app-two/db-health")
 def db_health():
     if not all([DB_HOST, DB_PASSWORD]):
         return jsonify({
@@ -107,6 +115,17 @@ def db_health():
             "status": "unhealthy",
             "message": "Unable to connect to PostgreSQL"
         }), 503
+
+
+@app.route("/app-two/ui")
+@app.route("/app-two/ui/")
+def app_two_ui():
+    return send_from_directory(UI_DIR, "index.html")
+
+
+@app.route("/app-two/ui/<path:filename>")
+def app_two_ui_asset(filename):
+    return send_from_directory(UI_DIR, filename)
 
 
 if __name__ == "__main__":
