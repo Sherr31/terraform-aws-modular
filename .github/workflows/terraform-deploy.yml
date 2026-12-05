@@ -208,13 +208,13 @@ jobs:
         run: |
           set -euo pipefail
 
-          alb_dns="$(terraform output -raw alb_dns_name)"
-
           # Every application serves its health route under its own ALB path
-          # prefix, so this needs no per-application branch.
+          # prefix, so this needs no per-application branch. app_url is the
+          # stack's own base URL, which is HTTPS once a domain is configured.
           health_path="/${{ inputs.app }}/health"
+          base_url="$(terraform output -raw app_url)"
+          url="${base_url%/}${health_path}"
 
-          url="http://${alb_dns}${health_path}"
           echo "Waiting for ${url} to return 200"
 
           for attempt in $(seq 1 20); do

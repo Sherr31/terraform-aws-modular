@@ -96,11 +96,12 @@ App Two's `/db-health` endpoint is served on the container only (see [Testing](#
 
 ```mermaid
 flowchart TB
-    Client([Internet client]) -->|HTTP :80| ALB
+    Client([Internet client]) -->|"HTTPS :443 · HTTP :80 redirects"| WAF["AWS WAF app-one-web-acl<br/>managed rule groups · optional"]
+    WAF --> ALB
 
     subgraph AWS["AWS account 055111817997 · us-east-1"]
         subgraph VPC["VPC app-one-vpc · 10.10.0.0/16"]
-            ALB["Application Load Balancer app-one-alb<br/>public subnets · HTTP :80"]
+            ALB["Application Load Balancer app-one-alb<br/>public subnets · HTTPS :443 + HTTP→HTTPS"]
 
             subgraph Public["Public subnets · us-east-1a / us-east-1b"]
                 EC2["EC2 app-one-web-server<br/>Docker container :5000"]
@@ -157,6 +158,7 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 | :-- | :-- |
 | Infrastructure as code | Terraform `>= 1.10.0` (CI pins `1.17.1`), AWS provider `>= 5.0, < 6.0` |
 | Cloud platform | AWS: VPC, EC2, Auto Scaling, ECS on Fargate, ALB, ECR, RDS, S3, IAM, Secrets Manager, CloudWatch, SSM |
+| Edge and TLS | ACM certificate validated through Route 53, HTTPS listener with `ELBSecurityPolicy-TLS13-1-2-2021-06`, HTTP→HTTPS `301`, WAFv2 managed rule groups (TLS and WAF are opt-in per stack) |
 | Applications | Python 3.12, Flask `3.1.1`, Gunicorn `23.0.0`, psycopg2 `2.9.10` (App Two) |
 | Containers | `python:3.12-slim`, non-root `appuser`, Docker `HEALTHCHECK`, Gunicorn with 2 workers |
 | CI/CD | GitHub Actions, GitHub OIDC, `aws-actions/*`, Docker Buildx, filesystem-based matrix discovery |
@@ -167,7 +169,8 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 
 ## Key Features
 
-- **Twelve reusable Terraform modules** with typed inputs, defaults, and `validation`/`precondition` guards.
+- **Fifteen reusable Terraform modules** with typed inputs, defaults, and `validation`/`precondition` guards.
+- **Opt-in TLS with no half state** — setting `domain_name` and `hosted_zone_id` creates the certificate, its Route 53 validation records, an alias record, a 443 listener and a redirect on port 80 in one apply; leaving them null keeps the stack exactly as it was.
 - **Shared ALB, independent stacks** — App Two and App Three attach to App One's ALB through path-based listener rules instead of creating a second load balancer, and App Three does it with Fargate tasks behind an IP target group.
 - **One platform, two compute models** — the same shared VPC and ingress host a standalone instance, an Auto Scaling Group, and an ECS Fargate service, each in its own state file.
 - **Per-application dashboards** — App One and App Two each serve a dependency-free HTML/CSS/JS page (`/app-one/ui`, `/app-two/ui`) that polls its own JSON routes, so verifying a deployment needs no external tooling.
@@ -184,7 +187,7 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 
 ## Terraform Modules
 
-The repository contains twelve reusable modules under `modules/`. Each is consumed by at least one application root module.
+The repository contains fifteen reusable modules under `modules/`. Each is consumed by at least one application root module.
 
 | Module | Purpose | Primary resources |
 | :-- | :-- | :-- |
@@ -195,7 +198,10 @@ The repository contains twelve reusable modules under `modules/`. Each is consum
 | [`iam-role`](modules/iam-role) | IAM role with managed policy attachments, inline policies, and optional instance profile | `aws_iam_role`, `aws_iam_role_policy`, `aws_iam_instance_profile` |
 | [`app-role`](modules/app-role) | Application runtime role with service trust, managed policy attachments, optional permissions boundary and EC2 instance profile | `aws_iam_role`, `aws_iam_role_policy_attachment`, `aws_iam_instance_profile` |
 | [`iam-policy`](modules/iam-policy) | Customer-managed IAM policy from a validated JSON document | `aws_iam_policy` |
-| [`alb`](modules/alb) | Internet-facing or internal ALB, HTTP listener, health-checked target group, path rules | `aws_lb`, `aws_lb_listener`, `aws_lb_target_group`, `aws_lb_listener_rule` |
+| [`alb`](modules/alb) | Internet-facing or internal ALB, HTTP listener, optional HTTPS listener with redirect, health-checked target group, path rules | `aws_lb`, `aws_lb_listener`, `aws_lb_target_group`, `aws_lb_listener_rule` |
+| [`acm`](modules/acm) | Certificate with DNS validation records in Route 53 and a validation wait | `aws_acm_certificate`, `aws_acm_certificate_validation`, `aws_route53_record` |
+| [`route53`](modules/route53) | Alias `A` record from a domain to the load balancer | `aws_route53_record` |
+| [`waf`](modules/waf) | Regional WebACL with AWS managed rule groups, associated with the ALB | `aws_wafv2_web_acl`, `aws_wafv2_web_acl_association` |
 | [`ecr`](modules/ecr) | Immutable, scan-on-push repository with lifecycle rules | `aws_ecr_repository`, `aws_ecr_lifecycle_policy` |
 | [`rds`](modules/rds) | PostgreSQL instance with a managed master password and private DB subnet group | `aws_db_instance`, `aws_db_subnet_group` |
 | [`autoscale`](modules/autoscale) | Launch template, Auto Scaling Group, target-tracking policy, CloudWatch alarm, instance IAM role | `aws_launch_template`, `aws_autoscaling_group`, `aws_autoscaling_policy`, `aws_cloudwatch_metric_alarm` |
@@ -245,9 +251,17 @@ App Three runs on ECS Fargate: one task with `0.25` vCPU and `512` MiB, register
 
 ### Load Balancing
 
-App One creates the internet-facing `app-one-alb` in both public subnets with a single HTTP/80 listener. The default action forwards to the App One target group. App Two adds a second target group (`app-two-tg`) and a listener rule at priority `20` matching `/app-two` and `/app-two/*`; App Three adds `app-three-tg` at priority `30` matching `/app-three` and `/app-three/*`.
+App One creates the internet-facing `app-one-alb` in both public subnets with an HTTP/80 listener, plus a 443 listener once a domain is configured. The default action forwards to the App One target group. App Two adds a second target group (`app-two-tg`) and a listener rule at priority `20` matching `/app-two` and `/app-two/*`; App Three adds `app-three-tg` at priority `30` matching `/app-three` and `/app-three/*`.
 
 All three target groups use `GET /health` with a `200-399` matcher, 30-second interval, 5-second timeout, two healthy and three unhealthy thresholds, and a 30-second deregistration delay. The two EC2 groups use `instance` targets; the Fargate group uses `ip` targets.
+
+#### HTTPS and WAF
+
+Setting `domain_name` and `hosted_zone_id` in `apps/app-one` gives the ALB a 443 listener with `ELBSecurityPolicy-TLS13-1-2-2021-06`, moves every routing rule onto it, turns port 80 into a `301`, opens 443 in the ALB security group, and creates the alias `A` record plus the certificate's validation records. The four changes land in one apply, so there is never a state where a certificate exists but nothing serves it.
+
+The routing rules live on the HTTPS listener, and App Two and App Three find it through `alb_listener_port = 443` instead of a hardcoded port 80. Their old port-80 rules are destroyed when the new ones are created, so an HTTP request either reaches the redirect (for App One's default action) or the moved rule.
+
+`enable_waf = true` attaches a regional WAFv2 WebACL to the ALB with the AWS managed common, known-bad-inputs and IP-reputation rule groups, evaluated before the listener action. It is independent of TLS and defaults to off because a WebACL is billed per rule and per request.
 
 ![ALB endpoint tests](docs/alb-endpoint-tests.png)
 *Both applications answering through the ALB DNS name: `/app-one`, `/app-one/health`, `/app-two`, and `/app-two/health` all return `200 OK`.*
@@ -524,6 +538,7 @@ terraform-aws-modular/
 ├── docs/                         # Architecture and deployment screenshots
 ├── iam/                          # Trust policies and deploy-role permissions
 ├── modules/
+│   ├── acm/                      # Certificate with Route 53 DNS validation
 │   ├── alb/
 │   ├── autoscale/
 │   ├── ec2/
@@ -531,9 +546,11 @@ terraform-aws-modular/
 │   ├── ecs-service/              # Fargate cluster, task definition, service
 │   ├── iam-role/
 │   ├── rds/
+│   ├── route53/                  # Alias record for the custom domain
 │   ├── s3/
 │   ├── security-group/
-│   └── vpc/
+│   ├── vpc/
+│   └── waf/                      # Regional WebACL with managed rule groups
 ├── ecr-push-policy.json          # ECR publisher permissions
 └── README.md
 ```
@@ -571,6 +588,8 @@ This is the sequence used for the successful deployment recorded in [Deployment 
 ### 1. Configure inputs
 
 Set `ssh_allowed_cidr` only if SSH is required. It defaults to `null`, so no `22/tcp` rule is created and instances are reached through SSM Session Manager. Variable validation rejects `0.0.0.0/0`, so an existing deployment that opened port 22 to the world loses that rule on its next apply. Set it to a single trusted CIDR, or leave `ssh_key_name` null and use SSM. Adjust `bucket_name` if the defaults are already taken globally.
+
+To serve HTTPS, also set `domain_name` and `hosted_zone_id` in `apps/app-one` — both or neither, the validation enforces it — and optionally `enable_waf = true`. The zone must be authoritative for the name, because ACM validates through DNS. Then set `alb_listener_port = 443` and `public_url = "https://<domain>"` in `apps/app-two` and `apps/app-three`, which moves their path rules onto the HTTPS listener and points the deploy smoke test at the right scheme. Apply App One first: the 443 listener has to exist before the other stacks look it up.
 
 ### 2. Deploy App One
 
@@ -637,6 +656,9 @@ curl -s "http://$ALB_DNS/app-two/db-health"  # App Two PostgreSQL check
 curl -s "http://$ALB_DNS/app-three/health"   # App Three through the path rule
 curl -s "http://$ALB_DNS/app-three/info"     # App Three task details
 ```
+
+> [!NOTE]
+> With TLS enabled these routes are served over `https://<domain>/...` and port 80 answers with a `301`, so a plain `curl` returns the redirect instead of the payload.
 
 The prefixed routes keep traffic on App Two, so `/app-two/db-health` is reachable through the ALB. To inspect the container directly instead, connect through SSM (no inbound SSH is required when `ssh_key_name` is null):
 
@@ -707,7 +729,7 @@ If `deletion_protection` was set to `true` on RDS, set it back to `false` and ap
 > [!IMPORTANT]
 > SSH ingress is opt-in. `ssh_allowed_cidr` defaults to `null`, variable validation rejects `0.0.0.0/0`, and with no CIDR set the security groups contain no `22/tcp` rule at all — access is through SSM Session Manager. A deployment that previously opened port 22 to the world has that rule removed by its next `terraform apply`.
 
-- There is no HTTPS listener, WAF, or custom domain; traffic is HTTP only.
+- TLS and WAF are opt-in. With `domain_name` and `hosted_zone_id` unset the stack serves HTTP only, and `enable_waf` defaults to `false`. When enabled, the ALB presents a TLS 1.2+ certificate, redirects port 80, and evaluates three AWS managed rule groups before it forwards anything.
 - App Three's tasks take public IPs because the VPC has no NAT gateway. Ingress is still restricted to the ALB security group, but the task ENI is internet-routable, so a NAT gateway or ECR/CloudWatch VPC endpoints would be the next hardening step.
 - Checkov runs with `soft_fail: true`, so findings do not block merges.
 - The plan and deploy roles rely on broad managed policies for resource management; the application-role permissions are narrow, but the deployment role itself is not fully least privilege.
@@ -732,7 +754,6 @@ Destroy App Two and App One when the environment is not in use. RDS and the ALB 
 
 ## Future Improvements
 
-- Terminate TLS at the ALB with ACM and Route 53, and redirect HTTP to HTTPS.
 - Move compute into private subnets with NAT or VPC endpoints for ECR, S3, Secrets Manager, and SSM — including the Fargate task, which currently needs a public IP to reach ECR.
 - Automate image tag updates: have the publish workflow open a pull request that bumps `ecr_image_tag` instead of requiring a manual edit.
 - Enforce Checkov (`soft_fail: false`) with a documented baseline and suppressions.
@@ -740,7 +761,7 @@ Destroy App Two and App One when the environment is not in use. RDS and the ALB 
 - Split environments into separate state and variable sets (dev/staging/prod) rather than a single account-wide deployment.
 - Wire `alarm_actions` to SNS for high-CPU notifications.
 - Add automated integration tests against the ALB endpoints after deployment.
-- Add WAF, access logging, and ALB deletion protection for internet-facing production use.
+- Add WAF logging, ALB access logs, and deletion protection for internet-facing production use.
 
 ---
 
@@ -755,4 +776,4 @@ Destroy App Two and App One when the environment is not in use. RDS and the ALB 
 
 ## Project Summary
 
-`terraform-aws-modular` provisions a three-application AWS environment entirely with Terraform, using twelve reusable modules to build a shared VPC and Application Load Balancer in one stack, an Auto Scaling Group with private RDS PostgreSQL, managed secrets, S3, and ECR in another, and an ECS Fargate service attached to the same ingress in a third. All three Flask applications run as non-root Gunicorn containers on port 5000, receive immutable commit-tagged images from ECR, and are reachable through path-based ALB routing. GitHub Actions handles formatting, validation, Checkov scanning, pull-request and mainline plans, SHA-tagged image publishing, and a manually approved deploy/destroy workflow that authenticates through OIDC and applies a reviewed saved plan against S3 remote state with native locking. The project demonstrates modular infrastructure design, secure credential handling, gated CI/CD, and operating a dependent multi-stack AWS deployment end to end.
+`terraform-aws-modular` provisions a three-application AWS environment entirely with Terraform, using fifteen reusable modules to build a shared VPC and Application Load Balancer — with optional ACM-issued TLS, Route 53 and a WAF — in one stack, an Auto Scaling Group with private RDS PostgreSQL, managed secrets, S3, and ECR in another, and an ECS Fargate service attached to the same ingress in a third. All three Flask applications run as non-root Gunicorn containers on port 5000, receive immutable commit-tagged images from ECR, and are reachable through path-based ALB routing. GitHub Actions handles formatting, validation, Checkov scanning, pull-request and mainline plans, SHA-tagged image publishing, and a manually approved deploy/destroy workflow that authenticates through OIDC and applies a reviewed saved plan against S3 remote state with native locking. The project demonstrates modular infrastructure design, secure credential handling, gated CI/CD, and operating a dependent multi-stack AWS deployment end to end.

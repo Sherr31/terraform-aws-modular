@@ -24,6 +24,11 @@ output "target_group_arn" {
 }
 
 output "listener_arn" {
-  description = "HTTP listener ARN"
+  description = "HTTP listener ARN (redirect-only when a certificate is supplied)"
   value       = aws_lb_listener.http.arn
+}
+
+output "https_listener_arn" {
+  description = "HTTPS listener ARN, or null when no certificate is supplied"
+  value       = try(aws_lb_listener.https[0].arn, null)
 }

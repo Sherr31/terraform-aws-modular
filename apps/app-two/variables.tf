@@ -61,6 +61,28 @@ variable "ssh_key_name" {
   default     = null
 }
 
+variable "alb_listener_port" {
+  description = "Port of the shared ALB listener that carries the path rules (443 once App One has TLS)"
+  type        = number
+  default     = 80
+
+  validation {
+    condition     = contains([80, 443], var.alb_listener_port)
+    error_message = "The shared ALB only listens on 80 or 443."
+  }
+}
+
+variable "public_url" {
+  description = "Base URL this application is reached at, used by the deploy smoke test; defaults to the ALB DNS name over HTTP"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.public_url == null || can(regex("^https?://", var.public_url))
+    error_message = "public_url must start with http:// or https://."
+  }
+}
+
 variable "min_size" {
   description = "Minimum Auto Scaling Group capacity"
   type        = number

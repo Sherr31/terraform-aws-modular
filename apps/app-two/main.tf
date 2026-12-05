@@ -44,9 +44,11 @@ data "aws_lb" "app_one_alb" {
   name = "app-one-alb"
 }
 
-data "aws_lb_listener" "shared_http" {
+# App One moves the shared routing rules onto the HTTPS listener once TLS is
+# enabled there, so this stack follows it with alb_listener_port = 443.
+data "aws_lb_listener" "shared" {
   load_balancer_arn = data.aws_lb.app_one_alb.arn
-  port              = 80
+  port              = var.alb_listener_port
 }
 
 # Latest Ubuntu 24.04 AMI
@@ -186,7 +188,7 @@ resource "aws_lb_target_group" "app_two" {
 
 # Route /app-two/* on the shared ALB to this application's target group
 resource "aws_lb_listener_rule" "app_two" {
-  listener_arn = data.aws_lb_listener.shared_http.arn
+  listener_arn = data.aws_lb_listener.shared.arn
   priority     = 20
 
   action {

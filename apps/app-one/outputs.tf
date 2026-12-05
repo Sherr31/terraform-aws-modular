@@ -29,6 +29,26 @@ output "alb_dns_name" {
   value       = module.alb.alb_dns_name
 }
 
+output "app_url" {
+  description = "Base URL the deploy smoke test probes"
+  value       = local.tls_enabled ? "https://${var.domain_name}" : "http://${module.alb.alb_dns_name}"
+}
+
+output "https_listener_arn" {
+  description = "HTTPS listener ARN, or null when no domain is configured"
+  value       = module.alb.https_listener_arn
+}
+
+output "certificate_arn" {
+  description = "Validated ACM certificate ARN, or null when no domain is configured"
+  value       = try(module.acm[0].certificate_arn, null)
+}
+
+output "web_acl_arn" {
+  description = "WAF WebACL ARN, or null when WAF is disabled"
+  value       = try(module.waf[0].web_acl_arn, null)
+}
+
 output "s3_bucket_name" {
   description = "Application S3 bucket name"
   value       = module.s3.bucket_id

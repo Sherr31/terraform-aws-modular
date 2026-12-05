@@ -9,6 +9,11 @@ output "alb_dns_name" {
   value       = data.aws_lb.app_one_alb.dns_name
 }
 
+output "app_url" {
+  description = "Base URL the deploy smoke test probes"
+  value       = coalesce(var.public_url, "http://${data.aws_lb.app_one_alb.dns_name}")
+}
+
 output "autoscaling_group_name" {
   description = "Auto Scaling Group name"
   value       = module.autoscale.autoscaling_group_name

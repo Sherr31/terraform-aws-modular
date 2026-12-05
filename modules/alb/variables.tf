@@ -88,6 +88,23 @@ variable "path_rules" {
   }
 }
 
+variable "certificate_arn" {
+  description = "Validated ACM certificate ARN; supplying one adds an HTTPS listener and turns the HTTP listener into a redirect"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.certificate_arn == null || can(regex("^arn:aws:acm:", var.certificate_arn))
+    error_message = "certificate_arn must be null or an ACM certificate ARN."
+  }
+}
+
+variable "ssl_policy" {
+  description = "Predefined TLS security policy for the HTTPS listener"
+  type        = string
+  default     = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+}
+
 variable "default_forward_to_target_group" {
   description = "Forward unmatched requests to this module's target group; otherwise return a fixed 404"
   type        = bool

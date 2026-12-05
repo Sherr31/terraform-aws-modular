@@ -77,6 +77,39 @@ variable "ssh_key_name" {
   default     = null
 }
 
+variable "domain_name" {
+  description = "Domain served over HTTPS, for example app.example.com; leave null to keep the listener HTTP-only"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.domain_name == null || can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.domain_name))
+    error_message = "Use a lower-case fully qualified domain name, for example app.example.com."
+  }
+
+  validation {
+    condition     = (var.domain_name == null) == (var.hosted_zone_id == null)
+    error_message = "domain_name and hosted_zone_id must be set together: the certificate is validated through Route 53."
+  }
+}
+
+variable "hosted_zone_id" {
+  description = "Route 53 zone that holds the domain and its validation records; leave null for HTTP only"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.hosted_zone_id == null || can(regex("^Z[A-Z0-9]+$", var.hosted_zone_id))
+    error_message = "hosted_zone_id must be a Route 53 zone ID such as Z0123456789ABCDEFGHIJ."
+  }
+}
+
+variable "enable_waf" {
+  description = "Attach a regional WAF WebACL with AWS managed rule groups to the ALB"
+  type        = bool
+  default     = false
+}
+
 variable "ecr_image_tag" {
   description = "Immutable ECR image tag to deploy (commit SHA published by docker-publish.yml)"
   type        = string

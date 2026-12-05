@@ -3,6 +3,11 @@ output "alb_dns_name" {
   value       = data.aws_lb.app_one_alb.dns_name
 }
 
+output "app_url" {
+  description = "Base URL the deploy smoke test probes"
+  value       = coalesce(var.public_url, "http://${data.aws_lb.app_one_alb.dns_name}")
+}
+
 output "target_group_arn" {
   description = "Target group receiving the Fargate task ENIs"
   value       = aws_lb_target_group.app_three.arn

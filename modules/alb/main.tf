@@ -1,3 +1,15 @@
+locals {
+  # Supplying a certificate turns this ALB into an HTTPS entry point: the 443
+  # listener takes the routing rules and the 80 listener only redirects.
+  tls_enabled = var.certificate_arn != null
+
+  forward_default_action = !local.tls_enabled && var.default_forward_to_target_group
+
+  # Path rules belong on whichever listener actually forwards. one() returns
+  # null for the empty splat, so this never indexes a listener with count 0.
+  listener_arn = coalesce(one(aws_lb_listener.https[*].arn), aws_lb_listener.http.arn)
+}
+
 resource "aws_lb" "this" {
   name               = var.name
   internal           = var.internal
@@ -59,16 +71,26 @@ resource "aws_lb_listener" "http" {
   protocol          = "HTTP"
 
   default_action {
-    type             = var.default_forward_to_target_group ? "forward" : "fixed-response"
-    target_group_arn = var.default_forward_to_target_group ? aws_lb_target_group.this.arn : null
+    type             = local.tls_enabled ? "redirect" : (var.default_forward_to_target_group ? "forward" : "fixed-response")
+    target_group_arn = local.forward_default_action ? aws_lb_target_group.this.arn : null
 
     dynamic "fixed_response" {
-      for_each = var.default_forward_to_target_group ? [] : [1]
+      for_each = local.tls_enabled || var.default_forward_to_target_group ? [] : [1]
 
       content {
         content_type = "text/plain"
         message_body = "Not Found"
         status_code  = "404"
+      }
+    }
+
+    dynamic "redirect" {
+      for_each = local.tls_enabled ? [1] : []
+
+      content {
+        port        = "443"
+        protocol    = "HTTPS"
+        status_code = "HTTP_301"
       }
     }
   }
@@ -84,11 +106,46 @@ resource "aws_lb_listener" "http" {
   }
 }
 
+resource "aws_lb_listener" "https" {
+  count = local.tls_enabled ? 1 : 0
+
+  load_balancer_arn = aws_lb.this.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = var.ssl_policy
+  certificate_arn   = var.certificate_arn
+
+  default_action {
+    type             = var.default_forward_to_target_group ? "forward" : "fixed-response"
+    target_group_arn = var.default_forward_to_target_group ? aws_lb_target_group.this.arn : null
+
+    dynamic "fixed_response" {
+      for_each = var.default_forward_to_target_group ? [] : [1]
+
+      content {
+        content_type = "text/plain"
+        message_body = "Not Found"
+        status_code  = "404"
+      }
+    }
+  }
+
+  tags = merge(var.tags, {
+    Name      = "${var.name}-https-listener"
+    ManagedBy = "Terraform"
+    Module    = "alb"
+  })
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
 # Path-based routing rules for additional applications sharing this ALB
 resource "aws_lb_listener_rule" "path_rules" {
   for_each = { for idx, rule in var.path_rules : idx => rule }
 
-  listener_arn = aws_lb_listener.http.arn
+  listener_arn = local.listener_arn
   priority     = each.value.priority
 
   action {

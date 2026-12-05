@@ -19,6 +19,12 @@ data "aws_ami" "ubuntu" {
   }
 }
 
+locals {
+  # Supplying a domain turns on the HTTPS path: certificate, alias record, 443
+  # ingress and a redirect on port 80. With no domain the stack stays HTTP-only.
+  tls_enabled = var.domain_name != null
+}
+
 # VPC
 module "vpc" {
   source = "../../modules/vpc"
@@ -41,15 +47,27 @@ module "alb_security_group" {
   description = "Allow HTTP traffic to the ALB"
   vpc_id      = module.vpc.vpc_id
 
-  ingress_rules = [
-    {
-      description = "Allow HTTP traffic"
-      from_port   = 80
-      to_port     = 80
-      protocol    = "tcp"
-      cidr_blocks = ["0.0.0.0/0"]
-    }
-  ]
+  # Port 443 is only opened when there is a certificate to present on it.
+  ingress_rules = concat(
+    [
+      {
+        description = "Allow HTTP traffic"
+        from_port   = 80
+        to_port     = 80
+        protocol    = "tcp"
+        cidr_blocks = ["0.0.0.0/0"]
+      }
+    ],
+    local.tls_enabled ? [
+      {
+        description = "Allow HTTPS traffic"
+        from_port   = 443
+        to_port     = 443
+        protocol    = "tcp"
+        cidr_blocks = ["0.0.0.0/0"]
+      }
+    ] : []
+  )
 
   egress_rules = [
     {
@@ -250,6 +268,10 @@ module "alb" {
   deregistration_delay            = 30
   default_forward_to_target_group = true
 
+  # With a certificate the ALB gains a 443 listener that owns the routing rules,
+  # and port 80 only redirects to it.
+  certificate_arn = one(module.acm[*].certificate_arn)
+
   tags = var.tags
 }
 
@@ -258,6 +280,40 @@ resource "aws_lb_target_group_attachment" "ec2" {
   target_group_arn = module.alb.target_group_arn
   target_id        = module.ec2.instance_id
   port             = 5000
+}
+
+# --- HTTPS: certificate, DNS record, WAF ---
+
+module "acm" {
+  source = "../../modules/acm"
+  count  = local.tls_enabled ? 1 : 0
+
+  domain_name    = var.domain_name
+  hosted_zone_id = var.hosted_zone_id
+
+  tags = var.tags
+}
+
+module "route53" {
+  source = "../../modules/route53"
+  count  = local.tls_enabled ? 1 : 0
+
+  hosted_zone_id = var.hosted_zone_id
+  record_name    = var.domain_name
+  alb_dns_name   = module.alb.alb_dns_name
+  alb_zone_id    = module.alb.alb_zone_id
+}
+
+# WAF is optional and independent of TLS: it inspects requests to the ALB either
+# way. Managed rule groups are evaluated before the listener action runs.
+module "waf" {
+  source = "../../modules/waf"
+  count  = var.enable_waf ? 1 : 0
+
+  name         = "${var.app_name}-web-acl"
+  resource_arn = module.alb.alb_arn
+
+  tags = var.tags
 }
 
 # S3 Bucket
