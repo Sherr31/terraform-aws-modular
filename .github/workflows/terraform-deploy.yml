@@ -200,8 +200,8 @@ jobs:
         run: terraform apply -input=false -no-color -auto-approve tfplan
 
       # Confirms the deployed stack actually serves traffic, not just that the
-      # apply succeeded. A fresh instance needs time to boot and pass its first
-      # health check, so the endpoint is polled for up to five minutes.
+      # apply succeeded. A fresh instance or Fargate task needs time to start and
+      # pass its first health check, so the endpoint is polled for five minutes.
       - name: Smoke test deployed application
         if: ${{ inputs.action == 'deploy' }}
         shell: bash
@@ -210,11 +210,9 @@ jobs:
 
           alb_dns="$(terraform output -raw alb_dns_name)"
 
-          if [ "${{ inputs.app }}" = "app-two" ]; then
-            health_path="/app-two/health"
-          else
-            health_path="/app-one/health"
-          fi
+          # Every application serves its health route under its own ALB path
+          # prefix, so this needs no per-application branch.
+          health_path="/${{ inputs.app }}/health"
 
           url="http://${alb_dns}${health_path}"
           echo "Waiting for ${url} to return 200"

@@ -1,6 +1,6 @@
 # terraform-aws-modular
 
-**Modular AWS infrastructure for two containerised applications** sharing one VPC and one Application Load Balancer, deployed with Terraform and GitHub Actions.
+**Modular AWS infrastructure for three containerised applications** sharing one VPC and one Application Load Balancer, deployed with Terraform and GitHub Actions — EC2, Auto Scaling Group, and ECS Fargate compute behind the same ingress.
 
 [![Terraform CI](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-ci.yml/badge.svg?branch=main)](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-ci.yml)
 [![Terraform Plan](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-plan.yml/badge.svg?branch=main)](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-plan.yml)
@@ -14,7 +14,7 @@
 ![Docker](https://img.shields.io/badge/Docker-containerised-2496ED?logo=docker&logoColor=white)
 
 > [!NOTE]
-> The full stack has been deployed from this repository and verified end to end.
+> App One and App Two have been deployed from this repository and verified end to end.
 > See [Deployment Status](#deployment-status) for the recorded checks and screenshots.
 
 ---
@@ -34,14 +34,17 @@
 
 ## Overview
 
-`terraform-aws-modular` is a hands-on reference for building and operating a small, production-shaped AWS environment with Terraform. Two independently deployed root modules sit on a shared network:
+`terraform-aws-modular` is a hands-on reference for building and operating a small, production-shaped AWS environment with Terraform. Three independently deployed root modules sit on a shared network:
 
 | Application | Compute | Image source | Data and supporting services |
 | :-- | :-- | :-- | :-- |
 | **App One** | Single EC2 instance in a public subnet | ECR repository `app-one` | Owns the VPC, ALB, S3 bucket, IAM role, SSM access |
 | **App Two** | Auto Scaling Group (1–2 instances) across both public subnets | ECR repository `app-two` | RDS PostgreSQL 16, Secrets Manager, S3, IAM role, SSM access |
+| **App Three** | ECS Fargate service (one 0.25 vCPU task) in the public subnets | ECR repository `app-three` | Owns a target group and listener rule; no database |
 
-App One owns the shared networking and load balancer. App Two is deliberately dependent on it: it discovers the VPC, subnets, ALB, and ALB security group through Terraform data sources, then registers its own target group behind the shared ALB using a path-based listener rule. This mirrors a common platform pattern where one stack provides shared ingress and other stacks attach to it.
+App One owns the shared networking and load balancer. App Two and App Three are deliberately dependent on it: they discover the VPC, subnets, ALB, and ALB security group through Terraform data sources, then register their own target group behind the shared ALB using a path-based listener rule. This mirrors a common platform pattern where one stack provides shared ingress and other stacks attach to it.
+
+App Three attaches the same way but with Fargate tasks behind an IP target group, so the same ingress pattern is demonstrated for instance-based and serverless compute. It needed no workflow change to be built, tested, planned and deployed: every CI matrix is discovered from the filesystem.
 
 The repository demonstrates reusable modules, environment-agnostic inputs with validations, S3-backed remote state with native locking, GitHub OIDC authentication, gated deployments, immutable container images, and automated validation in CI.
 
@@ -50,6 +53,10 @@ The repository demonstrates reusable modules, environment-agnostic inputs with v
 ## Deployment Status
 
 The **Terraform Infrastructure** workflow completed successfully for both stacks. App One was planned, approved through the `production` environment, and applied against the S3 remote backend; App Two was then planned, approved, and applied against the same shared VPC, ALB, and state bucket.
+
+> [!NOTE]
+> App Three was added afterwards and has **not** been applied to AWS, so it is absent from the checks below. CI discovers it like every other root, so it will be format-checked, validated, planned and tested without any workflow edit.
+
 
 | Check | Result |
 | :-- | :-- |
@@ -98,6 +105,7 @@ flowchart TB
             subgraph Public["Public subnets · us-east-1a / us-east-1b"]
                 EC2["EC2 app-one-web-server<br/>Docker container :5000"]
                 ASG["Auto Scaling Group app-two-asg<br/>1–2 instances · Docker :5000"]
+                FARGATE["ECS Fargate service app-three<br/>1 task · Docker :5000"]
             end
 
             subgraph Private["Private subnets · us-east-1a / us-east-1b"]
@@ -107,6 +115,7 @@ flowchart TB
 
         ECR1[("ECR app-one<br/>immutable tags")]
         ECR2[("ECR app-two<br/>immutable tags")]
+        ECR3[("ECR app-three<br/>immutable tags")]
         SM["Secrets Manager<br/>RDS master credentials"]
         S31[("S3 app-one bucket")]
         S32[("S3 app-two bucket")]
@@ -115,12 +124,15 @@ flowchart TB
 
     ALB -->|"default action: / and /app-one"| TG1["Target group app-one"]
     ALB -->|"priority 20: /app-two, /app-two/*"| TG2["Target group app-two-tg"]
+    ALB -->|"priority 30: /app-three, /app-three/*"| TG3["Target group app-three-tg"]
     TG1 --> EC2
     TG2 --> ASG
+    TG3 -->|"IP targets"| FARGATE
     ASG -->|":5432 from app SG only"| RDS
     ASG -.->|GetSecretValue| SM
     EC2 -.->|pull image| ECR1
     ASG -.->|pull image| ECR2
+    FARGATE -.->|pull image| ECR3
     EC2 -.-> S31
     ASG -.-> S32
     ASG -.-> CW
@@ -132,9 +144,10 @@ flowchart TB
 | :-- | :-- | :-- |
 | `/`, `/app-one`, `/app-one/health`, `/app-one/ui` | App One target group | ALB default action (forward) |
 | `/app-two`, `/app-two/*` (including `/app-two/ui`) | App Two target group | Listener rule, priority `20` |
+| `/app-three`, `/app-three/*` | App Three target group (Fargate task IPs) | Listener rule, priority `30` |
 | Any other unmatched path | App One target group | ALB default action |
 
-The ALB does not rewrite paths, so each Flask application exposes its own prefixed routes (`/app-one/...`, `/app-two/...`) plus unprefixed routes on the container port. The unprefixed `/health` seen through the ALB always belongs to App One, which owns the default action.
+The ALB does not rewrite paths, so each Flask application exposes its own prefixed routes (`/app-one/...`, `/app-two/...`, `/app-three/...`) plus unprefixed routes on the container port. The unprefixed `/health` seen through the ALB always belongs to App One, which owns the default action.
 
 ---
 
@@ -143,7 +156,7 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 | Layer | Technology |
 | :-- | :-- |
 | Infrastructure as code | Terraform `>= 1.10.0` (CI pins `1.17.1`), AWS provider `>= 5.0, < 6.0` |
-| Cloud platform | AWS: VPC, EC2, Auto Scaling, ALB, ECR, RDS, S3, IAM, Secrets Manager, CloudWatch, SSM |
+| Cloud platform | AWS: VPC, EC2, Auto Scaling, ECS on Fargate, ALB, ECR, RDS, S3, IAM, Secrets Manager, CloudWatch, SSM |
 | Applications | Python 3.12, Flask `3.1.1`, Gunicorn `23.0.0`, psycopg2 `2.9.10` (App Two) |
 | Containers | `python:3.12-slim`, non-root `appuser`, Docker `HEALTHCHECK`, Gunicorn with 2 workers |
 | CI/CD | GitHub Actions, GitHub OIDC, `aws-actions/*`, Docker Buildx, filesystem-based matrix discovery |
@@ -154,9 +167,10 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 
 ## Key Features
 
-- **Eleven reusable Terraform modules** with typed inputs, defaults, and `validation`/`precondition` guards.
-- **Shared ALB, independent stacks** — App Two attaches to App One's ALB through a path-based listener rule instead of creating a second load balancer.
-- **Per-application dashboards** — each container serves a dependency-free HTML/CSS/JS page (`/app-one/ui`, `/app-two/ui`) that polls its own JSON routes, so verifying a deployment needs no external tooling.
+- **Twelve reusable Terraform modules** with typed inputs, defaults, and `validation`/`precondition` guards.
+- **Shared ALB, independent stacks** — App Two and App Three attach to App One's ALB through path-based listener rules instead of creating a second load balancer, and App Three does it with Fargate tasks behind an IP target group.
+- **One platform, two compute models** — the same shared VPC and ingress host a standalone instance, an Auto Scaling Group, and an ECS Fargate service, each in its own state file.
+- **Per-application dashboards** — App One and App Two each serve a dependency-free HTML/CSS/JS page (`/app-one/ui`, `/app-two/ui`) that polls its own JSON routes, so verifying a deployment needs no external tooling.
 - **Immutable, commit-addressed images** — ECR tag immutability plus `ecr_image_tag` validation that rejects `latest`.
 - **No static AWS credentials** — three IAM roles assumed through GitHub OIDC, separated by environment and workflow purpose.
 - **Plan/apply separation** — the deploy workflow uploads a saved plan, applies exactly that plan, and refuses to run if the plan targets a different application.
@@ -170,7 +184,7 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 
 ## Terraform Modules
 
-The repository contains eleven reusable modules under `modules/`. Each is consumed by at least one application root module.
+The repository contains twelve reusable modules under `modules/`. Each is consumed by at least one application root module.
 
 | Module | Purpose | Primary resources |
 | :-- | :-- | :-- |
@@ -185,6 +199,7 @@ The repository contains eleven reusable modules under `modules/`. Each is consum
 | [`ecr`](modules/ecr) | Immutable, scan-on-push repository with lifecycle rules | `aws_ecr_repository`, `aws_ecr_lifecycle_policy` |
 | [`rds`](modules/rds) | PostgreSQL instance with a managed master password and private DB subnet group | `aws_db_instance`, `aws_db_subnet_group` |
 | [`autoscale`](modules/autoscale) | Launch template, Auto Scaling Group, target-tracking policy, CloudWatch alarm, instance IAM role | `aws_launch_template`, `aws_autoscaling_group`, `aws_autoscaling_policy`, `aws_cloudwatch_metric_alarm` |
+| [`ecs-service`](modules/ecs-service) | Fargate cluster with Container Insights, task definition, service, and a log group; registers with a target group when one is supplied | `aws_ecs_cluster`, `aws_ecs_task_definition`, `aws_ecs_service`, `aws_cloudwatch_log_group` |
 
 **Implementation details worth noting**
 
@@ -210,6 +225,8 @@ App One runs a single `t3.micro` Ubuntu 24.04 instance (`app-one-web-server`) in
 
 App Two instances are created by the Auto Scaling Group from a launch template, use the same Ubuntu 24.04 AMI, and run in both public subnets. Instances receive an IAM instance profile created by the `autoscale` module (`app-two-ecr-role` / `app-two-instance-profile`) with ECR pull, SSM, and the scoped Secrets Manager permission.
 
+App Three runs on ECS Fargate: one task with `0.25` vCPU and `512` MiB, registered with `app-three-tg` as an IP target. The task is placed in a public subnet because App One has no NAT gateway, so its ENI needs a public IP to pull the image from ECR and ship logs to CloudWatch. Its security group admits only the shared ALB's security group on port `5000`, and the task assumes an execution role with the AWS-managed `AmazonECSTaskExecutionRolePolicy` — no task role is created, because the application calls no AWS APIs.
+
 <details>
 <summary><b>Compute screenshots</b> — instance status checks and both stacks' instances</summary>
 
@@ -228,9 +245,9 @@ App Two instances are created by the Auto Scaling Group from a launch template, 
 
 ### Load Balancing
 
-App One creates the internet-facing `app-one-alb` in both public subnets with a single HTTP/80 listener. The default action forwards to the App One target group. App Two adds a second target group (`app-two-tg`) and a listener rule at priority `20` matching `/app-two` and `/app-two/*`.
+App One creates the internet-facing `app-one-alb` in both public subnets with a single HTTP/80 listener. The default action forwards to the App One target group. App Two adds a second target group (`app-two-tg`) and a listener rule at priority `20` matching `/app-two` and `/app-two/*`; App Three adds `app-three-tg` at priority `30` matching `/app-three` and `/app-three/*`.
 
-Both target groups use `GET /health` with a `200-399` matcher, 30-second interval, 5-second timeout, two healthy and three unhealthy thresholds, and a 30-second deregistration delay.
+All three target groups use `GET /health` with a `200-399` matcher, 30-second interval, 5-second timeout, two healthy and three unhealthy thresholds, and a 30-second deregistration delay. The two EC2 groups use `instance` targets; the Fargate group uses `ip` targets.
 
 ![ALB endpoint tests](docs/alb-endpoint-tests.png)
 *Both applications answering through the ALB DNS name: `/app-one`, `/app-one/health`, `/app-two`, and `/app-two/health` all return `200 OK`.*
@@ -288,7 +305,7 @@ The Terraform state bucket is created by `bootstrap` with versioning, AES256 def
 
 ### Container Registry
 
-Each application owns an ECR repository (`app-one`, `app-two`) with immutable tags, scan-on-push enabled, AES256 encryption, and a lifecycle policy that expires untagged images after one day and keeps the ten most recent tagged images. Images are always tagged with the Git commit SHA.
+Each application owns an ECR repository (`app-one`, `app-two`, `app-three`) with immutable tags, scan-on-push enabled, AES256 encryption, and a lifecycle policy that expires untagged images after one day and keeps the ten most recent tagged images. Images are always tagged with the Git commit SHA.
 
 ![ECR repositories](docs/ecr-repositories.png)
 *Private ECR repositories for both applications; the application repositories use immutable tags.*
@@ -297,7 +314,7 @@ Each application owns an ECR repository (`app-one`, `app-two`) with immutable ta
 
 ## Applications
 
-Both applications are Flask services served by Gunicorn on port `5000`, built from `python:3.12-slim`, and run as a non-root `appuser`. Each image defines a Docker `HEALTHCHECK` against `/health`.
+All three applications are Flask services served by Gunicorn on port `5000`, built from `python:3.12-slim`, and run as a non-root `appuser`. Each image defines a Docker `HEALTHCHECK` against `/health`.
 
 ### App One
 
@@ -324,6 +341,20 @@ Every prefixed route is what the console and any browser use, because the shared
 
 `/info` reports whether a database host and password are configured, without exposing either value.
 
+### App Three
+
+A stateless service that proves the same ingress pattern works for serverless compute: it runs as a single Fargate task, registered as an IP target behind the shared ALB. It exposes:
+
+| Endpoint | Response |
+| :-- | :-- |
+| `/`, `/app-three`, `/app-three/` | Application name, compute platform, status, version, environment |
+| `/health`, `/app-three/health` | `{"status": "healthy", "application": "App Three"}` |
+| `/info`, `/app-three/info` | Version, API version, compute platform, environment, start time |
+| `/version` | Version and API version |
+| `/ready` | Readiness payload |
+
+The target group's health check calls `/health` on the task directly; browsers reach the prefixed routes through the `/app-three/*` listener rule. App Three serves no dashboard — it exists to isolate the Fargate path from the EC2 ones.
+
 ### PostgreSQL Integration
 
 1. Terraform creates RDS with `manage_master_user_password = true`, producing a Secrets Manager secret.
@@ -342,6 +373,10 @@ docker run --rm -p 5000:5000 -e APP_ENV=development app-one:local
 # App Two (compose starts PostgreSQL 16 alongside the app and waits for it)
 docker compose -f apps/app-two/compose.yaml up --build
 curl -s http://localhost:5002/db-health   # container-level database check
+
+# App Three
+docker compose -f apps/app-three/compose.yaml up --build
+curl -s http://localhost:5003/app-three/health
 ```
 
 ---
@@ -440,6 +475,7 @@ All root modules use the S3 backend `terraform-aws-modular-state-sherry-2026` in
 | `bootstrap` | `bootstrap/terraform.tfstate` |
 | `apps/app-one` | `apps/app-one/terraform.tfstate` |
 | `apps/app-two` | `apps/app-two/terraform.tfstate` |
+| `apps/app-three` | `apps/app-three/terraform.tfstate` |
 
 The bucket is created by `bootstrap` with versioning, AES256 default encryption, a full public access block, a TLS-only bucket policy, and `prevent_destroy`.
 
@@ -455,11 +491,11 @@ Remote state means local `terraform apply` requires AWS credentials and access t
 ```text
 terraform-aws-modular/
 ├── .github/workflows/
-│   ├── app-tests.yml             # pytest smoke suite for both apps
+│   ├── app-tests.yml             # pytest smoke suite for every app
 │   ├── docker-publish.yml        # Build and push SHA-tagged images to ECR
 │   ├── terraform-ci.yml          # Format, validate matrix, Checkov
 │   ├── terraform-deploy.yml      # Manual plan/apply/destroy with approval gate
-│   └── terraform-plan.yml        # Plan both apps on infrastructure changes
+│   └── terraform-plan.yml        # Plan every app root on infrastructure changes
 ├── apps/
 │   ├── app-one/                  # Root module: VPC, ALB, EC2, ECR, S3, IAM
 │   │   ├── Dockerfile
@@ -469,13 +505,20 @@ terraform-aws-modular/
 │   │   ├── src/app.py
 │   │   ├── src/ui/            # Static dashboard served at /app-one/ui
 │   │   └── tests/test_app.py
-│   └── app-two/                  # Root module: ASG, RDS, ECR, S3, ALB rule
+│   ├── app-two/                  # Root module: ASG, RDS, ECR, S3, ALB rule
+│   │   ├── Dockerfile
+│   │   ├── compose.yaml          # App plus a local PostgreSQL 16 service
+│   │   ├── main.tf
+│   │   ├── requirements-dev.txt
+│   │   ├── src/app.py
+│   │   ├── src/ui/            # Static console served at /app-two/ui
+│   │   └── tests/test_app.py
+│   └── app-three/                # Root module: ECS Fargate, ECR, ALB rule
 │       ├── Dockerfile
-│       ├── compose.yaml          # App plus a local PostgreSQL 16 service
+│       ├── compose.yaml
 │       ├── main.tf
 │       ├── requirements-dev.txt
 │       ├── src/app.py
-│       ├── src/ui/            # Static console served at /app-two/ui
 │       └── tests/test_app.py
 ├── bootstrap/                    # State bucket and existing OIDC/role lookups
 ├── docs/                         # Architecture and deployment screenshots
@@ -485,6 +528,7 @@ terraform-aws-modular/
 │   ├── autoscale/
 │   ├── ec2/
 │   ├── ecr/
+│   ├── ecs-service/              # Fargate cluster, task definition, service
 │   ├── iam-role/
 │   ├── rds/
 │   ├── s3/
@@ -522,7 +566,7 @@ Trust documents live in `iam/` (`plan-trust.json`, `deploy-trust.json`, `ecr-pub
 
 ## Deployment
 
-This is the sequence used for the successful deployment recorded in [Deployment Status](#deployment-status). Repeat it to rebuild the stack in another account, keeping App One ahead of App Two.
+This is the sequence used for the successful deployment recorded in [Deployment Status](#deployment-status). Repeat it to rebuild the stack in another account, keeping App One ahead of the stacks that attach to it.
 
 ### 1. Configure inputs
 
@@ -562,6 +606,19 @@ Or dispatch **Terraform Infrastructure** with `app=app-two`. App Two creates its
 
 New image tags for an existing stack update the launch template or EC2 user data; the ASG performs a rolling refresh and the standalone instance is replaced.
 
+### 6. Deploy App Three
+
+Publish first: App Three is pinned to a commit-SHA tag like the others, and its repository starts empty, so the first apply only succeeds once **Build and Push Docker Images** has published `app-three:<sha>`.
+
+```bash
+cd apps/app-three
+terraform init
+terraform plan -out=tfplan
+terraform apply tfplan
+```
+
+Or dispatch **Terraform Infrastructure** with `app=app-three`; its smoke test polls `/app-three/health` through the shared ALB. Fargate replaces the task in place when the image tag changes, and `desired_count = 0` stops the task without destroying the service.
+
 ---
 
 ## Testing
@@ -577,6 +634,8 @@ curl -s "http://$ALB_DNS/app-two/"           # App Two through the path rule
 curl -s "http://$ALB_DNS/app-two/health"     # App Two health
 curl -s "http://$ALB_DNS/app-two/ui"         # App Two console (HTML)
 curl -s "http://$ALB_DNS/app-two/db-health"  # App Two PostgreSQL check
+curl -s "http://$ALB_DNS/app-three/health"   # App Three through the path rule
+curl -s "http://$ALB_DNS/app-three/info"     # App Three task details
 ```
 
 The prefixed routes keep traffic on App Two, so `/app-two/db-health` is reachable through the ALB. To inspect the container directly instead, connect through SSM (no inbound SSH is required when `ssh_key_name` is null):
@@ -597,7 +656,7 @@ curl -s localhost:5000/db-health         # PostgreSQL connectivity
 Application tests (what `app-tests.yml` runs):
 
 ```bash
-for app in app-one app-two; do
+for app in app-one app-two app-three; do
   (cd "apps/$app" && pip install -r requirements-dev.txt && pytest -q)
 done
 ```
@@ -615,12 +674,13 @@ done
 
 ## Destruction Order
 
-App Two depends on resources owned by App One, so it must be destroyed first.
+App Two and App Three both depend on resources owned by App One, so they must be destroyed first.
 
-1. **App Two** — run **Terraform Infrastructure** with `app=app-two`, `action=destroy`, `confirm=yes`, then approve the `production` deployment. This removes the `/app-two` listener rule, target group, ASG, RDS instance, and App Two's S3 and ECR resources.
-2. **Clean up retained data** — the destroy plan can fail while buckets contain objects and versions (`force_destroy = false`) or repositories contain images (`force_delete = false`). Empty the App Two S3 bucket including noncurrent versions and delete its ECR images, then re-run the destroy if needed.
-3. **App One** — repeat the same workflow with `app=app-one`, after emptying its S3 bucket and deleting its ECR images.
-4. **State bucket** — `bootstrap` uses `prevent_destroy`; the state bucket is intentionally not part of application teardown.
+1. **App Three** — run **Terraform Infrastructure** with `app=app-three`, `action=destroy`, `confirm=yes`, then approve the `production` deployment. This removes the `/app-three` listener rule, target group, Fargate service and cluster, log group, and App Three's ECR repository.
+2. **App Two** — run **Terraform Infrastructure** with `app=app-two`, `action=destroy`, `confirm=yes`, then approve the `production` deployment. This removes the `/app-two` listener rule, target group, ASG, RDS instance, and App Two's S3 and ECR resources.
+3. **Clean up retained data** — the destroy plan can fail while buckets contain objects and versions (`force_destroy = false`) or repositories contain images (`force_delete = false`). Empty the App Two S3 bucket including noncurrent versions and delete its ECR images, then re-run the destroy if needed.
+4. **App One** — repeat the same workflow with `app=app-one`, after emptying its S3 bucket and deleting its ECR images.
+5. **State bucket** — `bootstrap` uses `prevent_destroy`; the state bucket is intentionally not part of application teardown.
 
 If `deletion_protection` was set to `true` on RDS, set it back to `false` and apply before destroying App Two. The default in `apps/app-two` is `false` for this reason.
 
@@ -636,6 +696,7 @@ If `deletion_protection` was set to `true` on RDS, set it back to `false` and ap
 - **Instance metadata hardening.** IMDSv2 is required with a hop limit of 1 on both EC2 and the launch template.
 - **Encryption at rest.** gp3 root volumes, RDS storage, S3 objects, and Terraform state are encrypted.
 - **Private data tier.** RDS is not publicly accessible; port `5432` is open only to the App Two security group.
+- **Fargate least privilege.** The App Three task assumes an execution role limited to the AWS-managed ECR-pull-and-logs policy and has no task role, so the container holds no AWS API permissions.
 - **Restricted application ports.** Port `5000` accepts traffic only from the ALB security group; public ingress is limited to port `80` on the ALB. No `22/tcp` rule exists unless `ssh_allowed_cidr` is set, and `0.0.0.0/0` is rejected.
 - **No secrets in logs.** Database credentials are retrieved with `set +x` active and are not expanded into traced commands.
 - **Supply-chain basics.** ECR immutable tags, scan on push, commit-SHA tagging, and least-privilege publisher policy.
@@ -647,6 +708,7 @@ If `deletion_protection` was set to `true` on RDS, set it back to `false` and ap
 > SSH ingress is opt-in. `ssh_allowed_cidr` defaults to `null`, variable validation rejects `0.0.0.0/0`, and with no CIDR set the security groups contain no `22/tcp` rule at all — access is through SSM Session Manager. A deployment that previously opened port 22 to the world has that rule removed by its next `terraform apply`.
 
 - There is no HTTPS listener, WAF, or custom domain; traffic is HTTP only.
+- App Three's tasks take public IPs because the VPC has no NAT gateway. Ingress is still restricted to the ALB security group, but the task ENI is internet-routable, so a NAT gateway or ECR/CloudWatch VPC endpoints would be the next hardening step.
 - Checkov runs with `soft_fail: true`, so findings do not block merges.
 - The plan and deploy roles rely on broad managed policies for resource management; the application-role permissions are narrow, but the deployment role itself is not fully least privilege.
 
@@ -659,6 +721,7 @@ The stack is sized for a demo account, but it is not free:
 | **ALB** | Hourly charge plus LCU usage; the largest fixed cost. |
 | **RDS** | `db.t3.micro` single-AZ with 20 GiB gp3 and one-day backups. |
 | **EC2** | One `t3.micro` for App One and one to two for App Two. |
+| **ECS Fargate** | One `0.25` vCPU / `512` MiB task, billed per second while it runs. |
 | **NAT gateway** | None — App One sets `enable_nat_gateway = false`, avoiding the largest recurring networking charge. |
 | **ECR and S3** | Small image and object storage, with lifecycle rules limiting growth. |
 | **CloudWatch** | One metric alarm and optional enhanced monitoring. |
@@ -670,7 +733,7 @@ Destroy App Two and App One when the environment is not in use. RDS and the ALB 
 ## Future Improvements
 
 - Terminate TLS at the ALB with ACM and Route 53, and redirect HTTP to HTTPS.
-- Move compute into private subnets with NAT or VPC endpoints for ECR, S3, Secrets Manager, and SSM.
+- Move compute into private subnets with NAT or VPC endpoints for ECR, S3, Secrets Manager, and SSM — including the Fargate task, which currently needs a public IP to reach ECR.
 - Automate image tag updates: have the publish workflow open a pull request that bumps `ecr_image_tag` instead of requiring a manual edit.
 - Enforce Checkov (`soft_fail: false`) with a documented baseline and suppressions.
 - Add Multi-AZ RDS, longer backup retention, and a final snapshot path for production-like use.
@@ -692,4 +755,4 @@ Destroy App Two and App One when the environment is not in use. RDS and the ALB 
 
 ## Project Summary
 
-`terraform-aws-modular` provisions a two-application AWS environment entirely with Terraform, using eleven reusable modules to build a shared VPC and Application Load Balancer in one stack and an Auto Scaling Group with private RDS PostgreSQL, managed secrets, S3, and ECR in another. Both Flask applications run as non-root Gunicorn containers on port 5000, receive immutable commit-tagged images from ECR, and are reachable through path-based ALB routing. GitHub Actions handles formatting, validation, Checkov scanning, pull-request and mainline plans, SHA-tagged image publishing, and a manually approved deploy/destroy workflow that authenticates through OIDC and applies a reviewed saved plan against S3 remote state with native locking. The project demonstrates modular infrastructure design, secure credential handling, gated CI/CD, and operating a dependent multi-stack AWS deployment end to end.
+`terraform-aws-modular` provisions a three-application AWS environment entirely with Terraform, using twelve reusable modules to build a shared VPC and Application Load Balancer in one stack, an Auto Scaling Group with private RDS PostgreSQL, managed secrets, S3, and ECR in another, and an ECS Fargate service attached to the same ingress in a third. All three Flask applications run as non-root Gunicorn containers on port 5000, receive immutable commit-tagged images from ECR, and are reachable through path-based ALB routing. GitHub Actions handles formatting, validation, Checkov scanning, pull-request and mainline plans, SHA-tagged image publishing, and a manually approved deploy/destroy workflow that authenticates through OIDC and applies a reviewed saved plan against S3 remote state with native locking. The project demonstrates modular infrastructure design, secure credential handling, gated CI/CD, and operating a dependent multi-stack AWS deployment end to end.
