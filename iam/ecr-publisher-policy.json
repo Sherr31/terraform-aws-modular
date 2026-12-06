@@ -14,6 +14,8 @@
       "Effect": "Allow",
       "Action": [
         "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer",
         "ecr:InitiateLayerUpload",
         "ecr:UploadLayerPart",
         "ecr:CompleteLayerUpload",
@@ -21,8 +23,7 @@
         "ecr:DescribeRepositories"
       ],
       "Resource": [
-        "arn:aws:ecr:us-east-1:055111817997:repository/app-one",
-        "arn:aws:ecr:us-east-1:055111817997:repository/app-two"
+        "arn:aws:ecr:us-east-1:055111817997:repository/app-*"
       ]
     }
   ]

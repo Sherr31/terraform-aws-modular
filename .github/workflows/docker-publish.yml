@@ -10,6 +10,16 @@ on:
       - "apps/**/requirements.txt"
       - ".github/workflows/docker-publish.yml"
 
+  # Rebuild images on demand, for example to backfill repositories that were
+  # recreated, without making a commit that touches application source.
+  workflow_dispatch:
+    inputs:
+      apps:
+        description: Applications to build, comma separated, or "all"
+        required: false
+        default: all
+        type: string
+
 permissions:
   contents: read
   id-token: write
@@ -34,36 +44,63 @@ jobs:
 
       # Each application is a directory under apps/ with its own Dockerfile, so
       # the changed set is derived from the diff instead of a hardcoded filter
-      # list: a new app is built as soon as it has a Dockerfile.
+      # list: a new app is built as soon as it has a Dockerfile. A manual
+      # dispatch builds what it asks for instead of what the commit touched.
       - name: Detect changed applications
         id: filter
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REQUESTED_APPS: ${{ inputs.apps }}
         run: |
           set -euo pipefail
 
-          before="${{ github.event.before }}"
-          if [ -n "$before" ] \
-            && [ "$before" != "0000000000000000000000000000000000000000" ] \
-            && git cat-file -e "${before}^{commit}" 2>/dev/null; then
-            base="$before"
-          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-            base="HEAD~1"
-          else
-            base=""
-          fi
-
           changed=()
-          for dir in apps/*/; do
-            [ -f "${dir}Dockerfile" ] || continue
-            app="$(basename "$dir")"
 
-            # With no usable base there is nothing to diff against, so build
-            # every application rather than silently building none.
-            if [ -z "$base" ] \
-              || ! git diff --quiet "$base" HEAD -- "${dir}src" "${dir}Dockerfile" "${dir}requirements.txt"; then
-              changed+=("$app")
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            requested="${REQUESTED_APPS:-all}"
+
+            if [ "${requested}" = "all" ]; then
+              for dir in apps/*/; do
+                if [ -f "${dir}Dockerfile" ]; then
+                  changed+=("$(basename "$dir")")
+                fi
+              done
+            else
+              for name in ${requested//,/ }; do
+                if ! [[ "${name}" =~ ^[A-Za-z0-9_-]+$ ]] \
+                  || [ ! -f "apps/${name}/Dockerfile" ]; then
+                  echo "::error::'${name}' is not an application with a Dockerfile."
+                  echo "Available: $(cd apps && ls -d */ | tr -d '/' | tr '\n' ' ')"
+                  exit 1
+                fi
+                changed+=("${name}")
+              done
             fi
-          done
+          else
+            before="${{ github.event.before }}"
+            if [ -n "$before" ] \
+              && [ "$before" != "0000000000000000000000000000000000000000" ] \
+              && git cat-file -e "${before}^{commit}" 2>/dev/null; then
+              base="$before"
+            elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              base="HEAD~1"
+            else
+              base=""
+            fi
+
+            for dir in apps/*/; do
+              [ -f "${dir}Dockerfile" ] || continue
+              app="$(basename "$dir")"
+
+              # With no usable base there is nothing to diff against, so build
+              # every application rather than silently building none.
+              if [ -z "$base" ] \
+                || ! git diff --quiet "$base" HEAD -- "${dir}src" "${dir}Dockerfile" "${dir}requirements.txt"; then
+                changed+=("$app")
+              fi
+            done
+          fi
 
           json="$(printf '%s\n' "${changed[@]:-}" | jq -R -s -c 'split("\n") | map(select(length > 0))')"
           echo "apps=${json}" >> "$GITHUB_OUTPUT"
@@ -94,6 +131,22 @@ jobs:
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
+
+      # The repositories are Terraform-managed, so a stack that has never been
+      # deployed has nowhere to push to. Fail with that reason here rather than
+      # after the image has been built.
+      - name: Verify the ECR repository exists
+        shell: bash
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          set -euo pipefail
+
+          if ! aws ecr describe-repositories --repository-names "$APP" >/dev/null 2>&1; then
+            echo "::error::ECR repository '$APP' does not exist." \
+              "It is created by apps/$APP, so deploy that stack first."
+            exit 1
+          fi
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

@@ -43,7 +43,7 @@ skip-check:
   - CKV_AWS_144 # single-region buckets; cross-region replication is out of scope
   - CKV_AWS_145 # SSE-S3 (AES256) is used rather than a customer-managed KMS key
   - CKV2_AWS_61 # no lifecycle configuration: buckets hold app data, not logs
-  - CKV2_AWS_62 # no event notifications: nothing consumes bucket events
+  - CKV2_AWS_62 # only App Four's bucket has notifications; App One and Two have none
   - CKV_AWS_136 # ECR uses AES256 encryption at rest rather than a KMS key
 
   # --- CloudWatch volume and retention ------------------------------------
@@ -55,6 +55,20 @@ skip-check:
   - CKV_AWS_192 # managed rule groups cover known-bad inputs; the Log4j rule is not added
   - CKV2_AWS_31 # WAF logging is not enabled; listed as future work
   - CKV_AWS_91 # ALB access logs are not enabled; listed as future work
+
+  # --- App Four's Lambda shape --------------------------------------------
+  # The function is invoked by an SQS event source mapping, not through Lambda's
+  # asynchronous invoke path. A Lambda dead_letter_config would never be used: a
+  # failing record is retried per the mapping and then lands in the queue's own
+  # dead-letter queue once max_receive_count is reached.
+  - CKV_AWS_116
+  # The handler only calls S3, SQS and DynamoDB APIs. The VPC has no NAT gateway
+  # and no interface endpoints, so a VPC-attached function would have no route to
+  # them; moving it is listed as future work with the endpoints that require it.
+  - CKV_AWS_117
+  # Code signing needs an AWS Signer profile and a signed artifact pipeline,
+  # which this zip-packaged demo function does not have.
+  - CKV_AWS_272
 
   # --- Network resources left at AWS defaults -----------------------------
   - CKV2_AWS_11 # VPC flow logs are not enabled; this is a cost decision

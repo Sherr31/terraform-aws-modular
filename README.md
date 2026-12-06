@@ -504,7 +504,9 @@ Application behaviour is validated separately: `app-tests.yml` runs each app's `
 
 ### Docker Image Publishing
 
-`docker-publish.yml` diffs the push against `github.event.before` (falling back to `HEAD~1`, or to building every application when there is no usable base) and rebuilds only applications whose `src/`, `Dockerfile`, or `requirements.txt` changed. Each changed application is then built by the same matrix job, so a new app with a `Dockerfile` needs no workflow edit. Authentication uses the `github-actions-ecr-publisher` role through OIDC, and images are pushed with the commit SHA as the only tag, matching the immutable repositories.
+`docker-publish.yml` diffs the push against `github.event.before` (falling back to `HEAD~1`, or to building every application when there is no usable base) and rebuilds only applications whose `src/`, `Dockerfile`, or `requirements.txt` changed. A manual dispatch takes an `apps` input instead — comma-separated names, or `all` — so images can be rebuilt after a repository is recreated without committing an application change. Each selected application is then built by the same matrix job, so a new app with a `Dockerfile` needs no workflow edit. Authentication uses the `github-actions-ecr-publisher` role through OIDC, and images are pushed with the commit SHA as the only tag, matching the immutable repositories.
+
+The repositories themselves are Terraform resources in each app stack, not something the workflow creates. A build job therefore checks `ecr:DescribeRepositories` for its repository before building and fails with an explicit "deploy that stack first" message instead of a buildx push error. The publisher policy grants push and pull-layer actions on `repository/app-*`, so a new application needs no IAM edit either.
 
 ### Infrastructure Deployment
 
@@ -662,7 +664,7 @@ The deployment workflows assume these roles through GitHub OIDC:
 | `github-actions-terraform-deploy` | Apply/destroy job | Environment `production` |
 | `github-actions-ecr-publisher` | Docker publish workflow | Branch `main` |
 
-Trust documents live in `iam/` (`plan-trust.json`, `deploy-trust.json`, `ecr-publisher-trust.json`) and accept both GitHub subject formats. `iam/terraform-state-access.json` grants state-object access, and `iam/terraform-deploy-iam-policy.json` allows the deploy role to manage only the application IAM roles and instance profiles. Apply them with the AWS CLI as documented in the files, using an administrator profile.
+Trust documents live in `iam/` (`plan-trust.json`, `deploy-trust.json`, `ecr-publisher-trust.json`) and accept both GitHub subject formats. `iam/ecr-publisher-policy.json` scopes push and layer-pull actions to `repository/app-*`. `iam/terraform-state-access.json` grants state-object access, and `iam/terraform-deploy-iam-policy.json` allows the deploy role to manage only the application IAM roles and instance profiles. Apply them with the AWS CLI as documented in the files, using an administrator profile.
 
 > [!TIP]
 > **Porting to another account:** account-specific values are intentionally committed for this demo. Update the account ID in the workflow role ARNs, the three `bucket_name` defaults, the backend bucket name, and the OIDC trust subjects for your own repository before deploying elsewhere.
@@ -694,7 +696,10 @@ Or run **Terraform Infrastructure** with `app=app-one`, `action=deploy`, `confir
 
 ### 3. Publish application images
 
-Push a change under `apps/app-one/src/`, `apps/app-one/Dockerfile`, or `apps/app-one/requirements.txt` (and equivalently for App Two) to `main`. **Build and Push Docker Images** publishes `app-one:<commit-sha>` and/or `app-two:<commit-sha>`. The run summary prints the exact tag to use.
+Push a change under `apps/app-one/src/`, `apps/app-one/Dockerfile`, or `apps/app-one/requirements.txt` (and equivalently for App Two) to `main`, or dispatch **Build and Push Docker Images** with `apps=all`. The workflow publishes `app-one:<commit-sha>`, `app-two:<commit-sha>` and `app-three:<commit-sha>`, and the run summary prints the exact tag to use.
+
+> [!IMPORTANT]
+> The ECR repositories belong to the app stacks, so the stack has to be applied before its first image can be published. App One therefore needs one apply to create `app-one`'s repository, and its instance starts before any image exists — pin `ecr_image_tag` to the published SHA and apply App One again so the instance boots with the image present.
 
 ### 4. Pin the image tags
 
@@ -832,7 +837,7 @@ If `deletion_protection` was set to `true` on RDS, set it back to `false` and ap
 
 - TLS and WAF are opt-in. With `domain_name` and `hosted_zone_id` unset the stack serves HTTP only, and `enable_waf` defaults to `false`. When enabled, the ALB presents a TLS 1.2+ certificate, redirects port 80, and evaluates three AWS managed rule groups before it forwards anything.
 - App Three's tasks take public IPs because the VPC has no NAT gateway. Ingress is still restricted to the ALB security group, but the task ENI is internet-routable, so a NAT gateway or ECR/CloudWatch VPC endpoints would be the next hardening step.
-- Checkov blocks. `.checkov.yaml` is the reviewed list of findings this demo accepts — plain HTTP until a domain exists, public compute without a NAT gateway, single-AZ RDS, no ALB access logs — each with the reason it is tolerated. A finding outside that list fails CI.
+- Checkov blocks. `.checkov.yaml` is the reviewed list of findings this demo accepts — plain HTTP until a domain exists, public compute without a NAT gateway, single-AZ RDS, no ALB access logs, and an App Four function outside a VPC with no function-level DLQ or code signing — each with the reason it is tolerated. A finding outside that list fails CI.
 - The plan and deploy roles rely on broad managed policies for resource management; the application-role permissions are narrow, but the deployment role itself is not fully least privilege.
 
 ### Cost
