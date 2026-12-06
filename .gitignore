@@ -17,6 +17,10 @@ crash.*.log
 *.tfvars.json
 !*.example.tfvars
 
+# Per-environment variable files are committed on purpose: they carry tags and
+# sizing only, never credentials. Keep anything secret out of them.
+!apps/*/envs/*.tfvars
+
 # Credentials and private keys
 *.pem
 *.key

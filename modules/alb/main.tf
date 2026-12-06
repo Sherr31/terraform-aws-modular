@@ -18,6 +18,9 @@ resource "aws_lb" "this" {
   subnets            = var.subnet_ids
 
   enable_deletion_protection = var.enable_deletion_protection
+  # Drops header names that are not valid HTTP, which removes a request
+  # smuggling vector; this is an in-place setting with no cost impact.
+  drop_invalid_header_fields = true
 
   tags = merge(var.tags, {
     Name      = var.name

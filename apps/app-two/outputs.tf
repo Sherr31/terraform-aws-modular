@@ -14,6 +14,11 @@ output "app_url" {
   value       = coalesce(var.public_url, "http://${data.aws_lb.app_one_alb.dns_name}")
 }
 
+output "alarm_topic_arn" {
+  description = "SNS topic the stack's CloudWatch alarms publish to"
+  value       = aws_sns_topic.alarms.arn
+}
+
 output "autoscaling_group_name" {
   description = "Auto Scaling Group name"
   value       = module.autoscale.autoscaling_group_name

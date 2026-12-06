@@ -1,0 +1,68 @@
+# Checkov runs in blocking mode (soft_fail: false) from
+# .github/workflows/terraform-ci.yml. Everything not listed here must pass, so a
+# new finding fails the build.
+#
+# Each entry below is a finding that is either intentional in this project or an
+# accepted, cost-driven risk. The comment gives the reason; when that reason
+# stops being true, delete the line and fix the finding instead.
+framework:
+  - terraform
+
+directory:
+  - .
+
+compact: true
+quiet: true
+
+skip-check:
+  # --- TLS is opt-in -------------------------------------------------------
+  # The ALB serves HTTP until domain_name and hosted_zone_id are supplied, when
+  # it gains an ACM certificate, an HTTPS listener and a 301 redirect.
+  - CKV_AWS_2 # HTTP listener is the documented default for a stack with no domain
+  - CKV_AWS_378 # target groups speak HTTP to their own targets behind the ALB
+
+  # --- No NAT gateway, so compute is public --------------------------------
+  # App One disables NAT gateways; public subnets and public IPs are how
+  # instances and Fargate tasks reach ECR, CloudWatch and SSM.
+  - CKV_AWS_88 # public IP is the only egress path without a NAT gateway
+  - CKV_AWS_130 # public subnets must assign public IPs for the same reason
+  - CKV_AWS_333 # the Fargate task needs a public IP for the same reason
+  - CKV_AWS_260 # ALB security group is internet-facing by design
+
+  # --- Variables that default to the cheaper, destroyable choice -----------
+  - CKV_AWS_150 # deletion protection is a variable, off so destroy works
+  - CKV_AWS_293 # RDS deletion protection is a variable, off so destroy works
+  - CKV_AWS_157 # single-AZ RDS keeps the demo affordable
+  - CKV_AWS_353 # performance insights is not enabled on a t3.micro database
+  - CKV_AWS_118 # enhanced RDS monitoring costs extra; instance metrics are enough
+  - CKV_AWS_129 # RDS log exports are left at engine defaults
+  - CKV2_AWS_30 # query logging would need a custom parameter group; not managed here
+
+  # --- Storage defaults accepted for this project --------------------------
+  - CKV_AWS_18 # S3 access logging not enabled; listed as future work
+  - CKV_AWS_144 # single-region buckets; cross-region replication is out of scope
+  - CKV_AWS_145 # SSE-S3 (AES256) is used rather than a customer-managed KMS key
+  - CKV2_AWS_61 # no lifecycle configuration: buckets hold app data, not logs
+  - CKV2_AWS_62 # no event notifications: nothing consumes bucket events
+  - CKV_AWS_136 # ECR uses AES256 encryption at rest rather than a KMS key
+
+  # --- CloudWatch volume and retention ------------------------------------
+  - CKV_AWS_158 # log groups use AWS-owned keys; no customer key is managed here
+  - CKV_AWS_338 # 30-day retention instead of the one year the check wants
+
+  # --- WAF is opt-in ------------------------------------------------------
+  - CKV2_AWS_28 # enable_waf defaults to false; the ALB is plain HTTP in that case
+  - CKV_AWS_192 # managed rule groups cover known-bad inputs; the Log4j rule is not added
+  - CKV2_AWS_31 # WAF logging is not enabled; listed as future work
+  - CKV_AWS_91 # ALB access logs are not enabled; listed as future work
+
+  # --- Network resources left at AWS defaults -----------------------------
+  - CKV2_AWS_11 # VPC flow logs are not enabled; this is a cost decision
+  - CKV2_AWS_12 # the default security group is unused, not managed, and left alone
+  - CKV_AWS_394 # the AZ data source intentionally follows the region's zones
+
+  # --- Findings that do not apply to this code ----------------------------
+  - CKV2_AWS_5 # security groups from the shared module are attached outside it
+  - CKV_AWS_46 # false positive: user data reads the secret at boot, it is not embedded
+  - CKV_AWS_135 # EBS optimization is on by default for every instance type used here
+  - CKV_AWS_126 # instances use basic monitoring; the ASG path enables detailed checks

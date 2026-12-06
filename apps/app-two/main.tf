@@ -209,6 +209,31 @@ resource "aws_lb_listener_rule" "app_two" {
   })
 }
 
+# --- Alarm Notifications ---
+
+# The Auto Scaling group's CPU alarm had no actions, so it recorded state
+# without notifying anyone. Every alarm in this stack publishes here instead.
+# The email subscription is opt-in: without alarm_email the topic still exists,
+# so other subscribers can be attached (or added by hand) later.
+resource "aws_sns_topic" "alarms" {
+  name              = "${var.app_name}-alarms"
+  kms_master_key_id = "alias/aws/sns"
+
+  tags = merge(var.tags, {
+    Name      = "${var.app_name}-alarms"
+    ManagedBy = "Terraform"
+    Module    = "app-two"
+  })
+}
+
+resource "aws_sns_topic_subscription" "alarm_email" {
+  count = var.alarm_email == null ? 0 : 1
+
+  topic_arn = aws_sns_topic.alarms.arn
+  protocol  = "email"
+  endpoint  = var.alarm_email
+}
+
 # --- Auto Scaling Group ---
 
 module "autoscale" {
@@ -240,6 +265,8 @@ module "autoscale" {
   desired_capacity    = var.desired_capacity
   target_group_arns   = [aws_lb_target_group.app_two.arn]
   enhanced_monitoring = true
+
+  alarm_actions = [aws_sns_topic.alarms.arn]
 
   tags = var.tags
 }

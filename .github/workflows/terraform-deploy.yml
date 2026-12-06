@@ -8,6 +8,16 @@ on:
         required: true
         type: string
 
+      environment:
+        description: Environment whose state key and variable file are used
+        required: true
+        type: choice
+        options:
+          - prod
+          - staging
+          - dev
+        default: prod
+
       action:
         description: Select infrastructure action
         required: true
@@ -30,7 +40,9 @@ permissions:
   id-token: write
 
 concurrency:
-  group: terraform-infrastructure-${{ inputs.app }}
+  # github.event.inputs is used here rather than inputs: the inputs context is
+  # not reliably populated for workflow-level concurrency on manual dispatch.
+  group: terraform-infrastructure-${{ github.event.inputs.app }}-${{ github.event.inputs.environment }}
   cancel-in-progress: false
 
 env:
@@ -101,29 +113,46 @@ jobs:
       - name: Check Terraform formatting
         run: terraform fmt -check -recursive ../../modules && terraform fmt -check
 
+      # prod keeps the state key committed in backend.tf; every other
+      # environment is redirected to its own key, so one environment can never
+      # plan against another's state.
       - name: Initialize Terraform
-        run: terraform init -input=false -lockfile=readonly
+        shell: bash
+        env:
+          APP: ${{ inputs.app }}
+          TF_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+
+          args=(-input=false -lockfile=readonly)
+
+          if [ "${TF_ENVIRONMENT}" != "prod" ]; then
+            args+=("-backend-config=key=envs/${TF_ENVIRONMENT}/apps/${APP}/terraform.tfstate")
+          fi
+
+          terraform init "${args[@]}"
 
       - name: Validate Terraform
         run: terraform validate
 
       - name: Generate deployment or destroy plan
         shell: bash
+        env:
+          TF_ENVIRONMENT: ${{ inputs.environment }}
         run: |
           set -euo pipefail
 
+          args=(-input=false -no-color -out=tfplan)
+
+          # The variable files hold only the per-environment values (tags,
+          # sizing), so everything else continues to come from variables.tf.
+          args+=("-var-file=envs/${TF_ENVIRONMENT}.tfvars")
+
           if [ "${{ inputs.action }}" = "destroy" ]; then
-            terraform plan \
-              -destroy \
-              -input=false \
-              -no-color \
-              -out=tfplan
-          else
-            terraform plan \
-              -input=false \
-              -no-color \
-              -out=tfplan
+            args+=(-destroy)
           fi
+
+          terraform plan "${args[@]}"
 
       - name: Show plan summary
         run: terraform show -no-color tfplan
@@ -131,7 +160,7 @@ jobs:
       - name: Upload saved plan
         uses: actions/upload-artifact@v4
         with:
-          name: terraform-plan-${{ inputs.app }}
+          name: terraform-plan-${{ inputs.app }}-${{ inputs.environment }}
           path: apps/${{ inputs.app }}/tfplan
           retention-days: 1
           if-no-files-found: error
@@ -162,7 +191,7 @@ jobs:
       - name: Download saved plan
         uses: actions/download-artifact@v4
         with:
-          name: terraform-plan-${{ inputs.app }}
+          name: terraform-plan-${{ inputs.app }}-${{ inputs.environment }}
           path: apps/${{ inputs.app }}
 
       - name: Configure AWS credentials
@@ -175,8 +204,23 @@ jobs:
       - name: Verify AWS identity
         run: aws sts get-caller-identity
 
+      # Must match the plan job: the saved plan is only valid against the state
+      # and provider it was produced with.
       - name: Initialize Terraform
-        run: terraform init -input=false -lockfile=readonly
+        shell: bash
+        env:
+          APP: ${{ inputs.app }}
+          TF_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+
+          args=(-input=false -lockfile=readonly)
+
+          if [ "${TF_ENVIRONMENT}" != "prod" ]; then
+            args+=("-backend-config=key=envs/${TF_ENVIRONMENT}/apps/${APP}/terraform.tfstate")
+          fi
+
+          terraform init "${args[@]}"
 
       - name: Verify saved plan matches selected application
         shell: bash

@@ -83,6 +83,17 @@ variable "public_url" {
   }
 }
 
+variable "alarm_email" {
+  description = "Optional address subscribed to the alarm topic; leave null to create the topic without an email subscriber"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.alarm_email == null || can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.alarm_email))
+    error_message = "alarm_email must be null or a valid email address."
+  }
+}
+
 variable "min_size" {
   description = "Minimum Auto Scaling Group capacity"
   type        = number

@@ -91,5 +91,7 @@ jobs:
       - name: Initialize Terraform
         run: terraform init -input=false -lockfile=readonly
 
+      # Plans run against prod; the deploy workflow selects a different
+      # environment, state key and variable file explicitly.
       - name: Generate Terraform Plan
-        run: terraform plan -input=false -no-color
+        run: terraform plan -input=false -no-color -var-file=envs/prod.tfvars

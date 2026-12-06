@@ -157,12 +157,12 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 | Layer | Technology |
 | :-- | :-- |
 | Infrastructure as code | Terraform `>= 1.10.0` (CI pins `1.17.1`), AWS provider `>= 5.0, < 6.0` |
-| Cloud platform | AWS: VPC, EC2, Auto Scaling, ECS on Fargate, ALB, ECR, RDS, S3, IAM, Secrets Manager, CloudWatch, SSM |
+| Cloud platform | AWS: VPC, EC2, Auto Scaling, ECS on Fargate, ALB, ECR, RDS, S3, IAM, Secrets Manager, CloudWatch, SNS, SSM |
 | Edge and TLS | ACM certificate validated through Route 53, HTTPS listener with `ELBSecurityPolicy-TLS13-1-2-2021-06`, HTTP→HTTPS `301`, WAFv2 managed rule groups (TLS and WAF are opt-in per stack) |
 | Applications | Python 3.12, Flask `3.1.1`, Gunicorn `23.0.0`, psycopg2 `2.9.10` (App Two) |
 | Containers | `python:3.12-slim`, non-root `appuser`, Docker `HEALTHCHECK`, Gunicorn with 2 workers |
 | CI/CD | GitHub Actions, GitHub OIDC, `aws-actions/*`, Docker Buildx, filesystem-based matrix discovery |
-| Security scanning | Checkov (soft-fail, reports findings without blocking the pipeline) |
+| Security scanning | Checkov in blocking mode, with a reviewed baseline in `.checkov.yaml` that excuses only findings listed with a reason |
 | State | Amazon S3 backend with `use_lockfile = true` (native S3 locking, no DynamoDB) |
 
 ---
@@ -286,6 +286,8 @@ The routing rules live on the HTTPS listener, and App Two and App Three find it 
 
 `app-two-asg` has a desired capacity of 1, minimum 1, and maximum 2, with ELB health checks, a 300-second health-check grace period, a 300-second default cooldown, and a rolling `instance_refresh` (`min_healthy_percentage = 50`, `instance_warmup = 300`) so launch template changes replace instances without dropping below capacity. A target-tracking policy keeps average ASG CPU near the configured threshold, and a CloudWatch alarm reports sustained high CPU.
 
+The alarm had no actions, so it recorded state without telling anyone. It now publishes to the stack's own SNS topic (`app-two-alarms`), created with SSE using the AWS-managed `alias/aws/sns` key; set `alarm_email` to subscribe an address, or leave it `null` and attach subscribers to the topic ARN in `alarm_topic_arn` yourself.
+
 <details>
 <summary><b>Auto Scaling screenshots</b> — capacity, launch template version, and AZ spread</summary>
 
@@ -404,12 +406,14 @@ curl -s http://localhost:5003/app-three/health
 | [`app-tests.yml`](.github/workflows/app-tests.yml) | Pull request or push to `main` touching `apps/**` | Installs each app's `requirements-dev.txt` and runs its `pytest` smoke suite on Python 3.12 |
 | [`terraform-ci.yml`](.github/workflows/terraform-ci.yml) | Pull request or push to `main` | `terraform fmt -check -recursive -diff`, then `terraform init -backend=false` and `terraform validate` across every discovered directory, then a Checkov scan |
 | [`terraform-plan.yml`](.github/workflows/terraform-plan.yml) | Push to `main` touching `modules/`, `apps/`, or `bootstrap/`; manual dispatch | Discovers the roots under `apps/` and plans them in parallel using the plan role |
-| [`terraform-deploy.yml`](.github/workflows/terraform-deploy.yml) | Manual dispatch (`app`, `action`, `confirm`) | Validates the `app` input against `apps/`, generates a saved plan, gates execution on the `production` environment, verifies the plan's `app_name`, then applies the saved plan |
+| [`terraform-deploy.yml`](.github/workflows/terraform-deploy.yml) | Manual dispatch (`app`, `environment`, `action`, `confirm`) | Validates the `app` input against `apps/`, generates a saved plan from the selected environment's state key and variable file, gates execution on the `production` environment, verifies the plan's `app_name`, then applies the saved plan |
 | [`docker-publish.yml`](.github/workflows/docker-publish.yml) | Push to `main` touching application source or Dockerfiles | Diffs the push to find changed applications, then builds and pushes `<app>:<sha>` for each in a matrix with Buildx and GitHub Actions cache |
 
 ### Validation in CI
 
-Formatting runs first. A discovery job then builds the validate matrix from the filesystem: `bootstrap`, every `modules/*` and `apps/*` directory that contains a `main.tf`. Adding a module or an application root extends CI with no workflow edit. Checkov runs with `soft_fail: true`, so findings are reported in the run but do not fail the build.
+Formatting runs first. A discovery job then builds the validate matrix from the filesystem: `bootstrap`, every `modules/*` and `apps/*` directory that contains a `main.tf`. Adding a module or an application root extends CI with no workflow edit.
+
+Checkov runs blocking (`soft_fail: false`) against `.checkov.yaml`. Every finding that is intentional or an accepted, cost-driven risk is listed there with its reason — plain HTTP until a domain is configured, public compute because there is no NAT gateway, single-AZ RDS, disabled ALB access logs, and so on. Anything not in that baseline fails the build, so a new resource cannot quietly add findings. The baseline was produced by running the same Checkov version the action pins (`3.4.14`) against this repository, and the ALB's `drop_invalid_header_fields` setting was fixed rather than excused when it surfaced.
 
 Application behaviour is validated separately: `app-tests.yml` runs each app's `pytest` suite, which exercises every route the ALB and Docker `HEALTHCHECK` depend on, including App Two's credential-missing `/db-health` response. The suite needs no database.
 
@@ -450,7 +454,7 @@ Application behaviour is validated separately: `app-tests.yml` runs each app's `
 
 The deploy workflow separates planning from execution:
 
-1. The `plan` job assumes `github-actions-terraform-plan` in the `terraform-deployment` environment and saves `tfplan`.
+1. The `plan` job assumes `github-actions-terraform-plan` in the `terraform-deployment` environment and saves `tfplan`. It plans the dispatched environment: `prod` keeps the key in `backend.tf`, while `staging` and `dev` are redirected with `-backend-config=key=envs/<environment>/apps/<app>/terraform.tfstate`.
 2. The `execute` job only runs when `confirm` is `yes`, uses the `production` environment with required reviewers, and assumes `github-actions-terraform-deploy`.
 3. Before applying, it renders the saved plan as JSON and compares the planned `app_name` with the dispatch input, refusing to apply a plan for the wrong application.
 4. `terraform apply tfplan` runs against exactly the reviewed plan.
@@ -491,12 +495,29 @@ All root modules use the S3 backend `terraform-aws-modular-state-sherry-2026` in
 | `apps/app-two` | `apps/app-two/terraform.tfstate` |
 | `apps/app-three` | `apps/app-three/terraform.tfstate` |
 
+Those keys are the `prod` environment. The deploy workflow can also target `staging` or `dev`, which move to `envs/<environment>/apps/<app>/terraform.tfstate`.
+
 The bucket is created by `bootstrap` with versioning, AES256 default encryption, a full public access block, a TLS-only bucket policy, and `prevent_destroy`.
 
 > [!IMPORTANT]
 > `bootstrap` stores its own state in that bucket. Apply it once with care; it is not part of routine deployments and should not be re-run blindly against an existing bucket.
 
 Remote state means local `terraform apply` requires AWS credentials and access to the state bucket. For format and validate checks without backend access, use `terraform init -backend=false`.
+
+### Environments
+
+`terraform-deploy.yml` requires an `environment` input (`prod`, `staging`, or `dev`, defaulting to `prod`). The choice selects both the state and the values:
+
+| | `prod` | `staging`, `dev` |
+| :-- | :-- | :-- |
+| State key | `apps/<app>/terraform.tfstate`, from `backend.tf` | `envs/<environment>/apps/<app>/terraform.tfstate`, via `-backend-config` |
+| Variables | `apps/<app>/envs/prod.tfvars` | `apps/<app>/envs/<environment>.tfvars` |
+| Plan artifact | `terraform-plan-<app>-prod` | `terraform-plan-<app>-<environment>` |
+
+Each variable file carries only the per-environment values — `tags`, so resources record the environment they belong to. Every other input keeps the default documented in `variables.tf`. Because `prod` reads the key committed in `backend.tf`, existing deployments are unaffected until a non-`prod` environment is planned.
+
+> [!IMPORTANT]
+> The stacks discover one another by name: App Two and App Three look up App One's VPC, subnets and ALB through `tag:Name` filters and the `app-one-alb` name. Applying a second environment to the same account would collide with those names, so run each environment in its own AWS account (or region) — the state key and variable file then keep the environments apart inside the shared bucket.
 
 ---
 
@@ -551,6 +572,7 @@ terraform-aws-modular/
 │   ├── security-group/
 │   ├── vpc/
 │   └── waf/                      # Regional WebACL with managed rule groups
+├── .checkov.yaml                 # Reviewed baseline for the blocking Checkov scan
 ├── ecr-push-policy.json          # ECR publisher permissions
 └── README.md
 ```
@@ -731,7 +753,7 @@ If `deletion_protection` was set to `true` on RDS, set it back to `false` and ap
 
 - TLS and WAF are opt-in. With `domain_name` and `hosted_zone_id` unset the stack serves HTTP only, and `enable_waf` defaults to `false`. When enabled, the ALB presents a TLS 1.2+ certificate, redirects port 80, and evaluates three AWS managed rule groups before it forwards anything.
 - App Three's tasks take public IPs because the VPC has no NAT gateway. Ingress is still restricted to the ALB security group, but the task ENI is internet-routable, so a NAT gateway or ECR/CloudWatch VPC endpoints would be the next hardening step.
-- Checkov runs with `soft_fail: true`, so findings do not block merges.
+- Checkov blocks. `.checkov.yaml` is the reviewed list of findings this demo accepts — plain HTTP until a domain exists, public compute without a NAT gateway, single-AZ RDS, no ALB access logs — each with the reason it is tolerated. A finding outside that list fails CI.
 - The plan and deploy roles rely on broad managed policies for resource management; the application-role permissions are narrow, but the deployment role itself is not fully least privilege.
 
 ### Cost
@@ -756,10 +778,9 @@ Destroy App Two and App One when the environment is not in use. RDS and the ALB 
 
 - Move compute into private subnets with NAT or VPC endpoints for ECR, S3, Secrets Manager, and SSM — including the Fargate task, which currently needs a public IP to reach ECR.
 - Automate image tag updates: have the publish workflow open a pull request that bumps `ecr_image_tag` instead of requiring a manual edit.
-- Enforce Checkov (`soft_fail: false`) with a documented baseline and suppressions.
+- Retire baseline entries that are hardening gaps rather than cost decisions, starting with ALB access logs, WAF logging and VPC flow logs.
 - Add Multi-AZ RDS, longer backup retention, and a final snapshot path for production-like use.
-- Split environments into separate state and variable sets (dev/staging/prod) rather than a single account-wide deployment.
-- Wire `alarm_actions` to SNS for high-CPU notifications.
+- Give each environment its own AWS account, so `staging` and `dev` no longer share the resource names App Two and App Three discover.
 - Add automated integration tests against the ALB endpoints after deployment.
 - Add WAF logging, ALB access logs, and deletion protection for internet-facing production use.
 
