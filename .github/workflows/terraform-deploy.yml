@@ -252,11 +252,17 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Stacks that serve HTTP publish app_url; event-driven stacks such as
+          # app-four publish nothing to poll, so the check is skipped for them.
+          if ! base_url="$(terraform output -raw app_url 2>/dev/null)" || [ -z "${base_url}" ]; then
+            echo "::notice::${{ inputs.app }} exposes no app_url; skipping the HTTP smoke test."
+            exit 0
+          fi
+
           # Every application serves its health route under its own ALB path
           # prefix, so this needs no per-application branch. app_url is the
           # stack's own base URL, which is HTTPS once a domain is configured.
           health_path="/${{ inputs.app }}/health"
-          base_url="$(terraform output -raw app_url)"
           url="${base_url%/}${health_path}"
 
           echo "Waiting for ${url} to return 200"

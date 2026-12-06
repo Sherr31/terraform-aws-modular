@@ -29,36 +29,13 @@ locals {
   db_enabled = var.db_secret_arn != null
 }
 
-# IAM Role for EC2 instances
-resource "aws_iam_role" "this" {
-  name               = local.role_name
-  assume_role_policy = data.aws_iam_policy_document.ec2_assume_role.json
+module "ecr_read_only_policy" {
+  source = "../iam-policy"
 
-  tags = merge(var.tags, {
-    Name      = local.role_name
-    ManagedBy = "Terraform"
-    Module    = "autoscale"
-  })
-}
+  name        = "${local.role_name}-ecr-read-only"
+  description = "Allow ${var.name} instances to pull their application image"
 
-data "aws_iam_policy_document" "ec2_assume_role" {
-  statement {
-    effect  = "Allow"
-    actions = ["sts:AssumeRole"]
-
-    principals {
-      type        = "Service"
-      identifiers = ["ec2.amazonaws.com"]
-    }
-  }
-}
-
-# Attach ECR read-only policy to the instance role
-resource "aws_iam_role_policy" "ecr_read_only" {
-  name = "${local.role_name}-ecr-read-only"
-  role = aws_iam_role.this.id
-
-  policy = jsonencode({
+  policy_json = jsonencode({
     Version = "2012-10-17"
     Statement = concat(
       [
@@ -91,24 +68,22 @@ resource "aws_iam_role_policy" "ecr_read_only" {
       ] : []
     )
   })
+
+  tags = var.tags
 }
 
-# Allow the EC2 instance to connect through AWS Systems Manager
-resource "aws_iam_role_policy_attachment" "ssm_managed_instance_core" {
-  role       = aws_iam_role.this.name
-  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
-}
+module "app_role" {
+  source = "../app-role"
 
-# Instance profile to attach role to EC2
-resource "aws_iam_instance_profile" "this" {
-  name = local.profile_name
-  role = aws_iam_role.this.name
-
-  tags = merge(var.tags, {
-    Name      = local.profile_name
-    ManagedBy = "Terraform"
-    Module    = "autoscale"
-  })
+  role_name   = local.role_name
+  description = "Runtime role for ${var.name} EC2 instances"
+  policy_arns = [
+    "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
+    module.ecr_read_only_policy.policy_arn,
+  ]
+  create_instance_profile = true
+  instance_profile_name   = local.profile_name
+  tags                    = var.tags
 }
 
 # Launch Template
@@ -119,7 +94,7 @@ resource "aws_launch_template" "this" {
   key_name      = var.key_name
 
   iam_instance_profile {
-    name = aws_iam_instance_profile.this.name
+    name = module.app_role.instance_profile_name
   }
 
   network_interfaces {
@@ -241,11 +216,7 @@ resource "aws_launch_template" "this" {
     create_before_destroy = true
   }
 
-  # Instances must not boot before they can authenticate to ECR.
-  depends_on = [
-    aws_iam_role_policy.ecr_read_only,
-    aws_iam_role_policy_attachment.ssm_managed_instance_core,
-  ]
+  depends_on = [module.app_role]
 }
 
 # Auto Scaling Group

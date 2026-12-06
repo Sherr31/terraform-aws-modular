@@ -40,17 +40,17 @@ output "autoscaling_group_desired_capacity" {
 
 output "iam_role_name" {
   description = "Name of the EC2 instance IAM role"
-  value       = aws_iam_role.this.name
+  value       = module.app_role.role_name
 }
 
 output "iam_role_arn" {
   description = "ARN of the EC2 instance IAM role"
-  value       = aws_iam_role.this.arn
+  value       = module.app_role.role_arn
 }
 
 output "instance_profile_name" {
   description = "Name of the IAM instance profile"
-  value       = aws_iam_instance_profile.this.name
+  value       = module.app_role.instance_profile_name
 }
 
 output "ami_id" {

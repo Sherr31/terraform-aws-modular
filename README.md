@@ -1,6 +1,6 @@
 # terraform-aws-modular
 
-**Modular AWS infrastructure for three containerised applications** sharing one VPC and one Application Load Balancer, deployed with Terraform and GitHub Actions — EC2, Auto Scaling Group, and ECS Fargate compute behind the same ingress.
+**Modular AWS infrastructure for four applications** deployed with Terraform and GitHub Actions: three containerised services sharing one VPC and one Application Load Balancer — EC2, an Auto Scaling Group, and ECS Fargate behind the same ingress — plus an event-driven S3 → SQS → Lambda → DynamoDB pipeline.
 
 [![Terraform CI](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-ci.yml/badge.svg?branch=main)](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-ci.yml)
 [![Terraform Plan](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-plan.yml/badge.svg?branch=main)](https://github.com/Sherr31/terraform-aws-modular/actions/workflows/terraform-plan.yml)
@@ -34,17 +34,20 @@
 
 ## Overview
 
-`terraform-aws-modular` is a hands-on reference for building and operating a small, production-shaped AWS environment with Terraform. Three independently deployed root modules sit on a shared network:
+`terraform-aws-modular` is a hands-on reference for building and operating a small, production-shaped AWS environment with Terraform. Four independently deployed root modules: three sit on a shared network, and the fourth is a self-contained event pipeline with no HTTP surface at all:
 
 | Application | Compute | Image source | Data and supporting services |
 | :-- | :-- | :-- | :-- |
 | **App One** | Single EC2 instance in a public subnet | ECR repository `app-one` | Owns the VPC, ALB, S3 bucket, IAM role, SSM access |
 | **App Two** | Auto Scaling Group (1–2 instances) across both public subnets | ECR repository `app-two` | RDS PostgreSQL 16, Secrets Manager, S3, IAM role, SSM access |
 | **App Three** | ECS Fargate service (one 0.25 vCPU task) in the public subnets | ECR repository `app-three` | Owns a target group and listener rule; no database |
+| **App Four** | Lambda function polling an SQS queue | Zip package built from `src/` | S3 landing bucket, SQS queue with dead-letter queue, DynamoDB table |
 
 App One owns the shared networking and load balancer. App Two and App Three are deliberately dependent on it: they discover the VPC, subnets, ALB, and ALB security group through Terraform data sources, then register their own target group behind the shared ALB using a path-based listener rule. This mirrors a common platform pattern where one stack provides shared ingress and other stacks attach to it.
 
 App Three attaches the same way but with Fargate tasks behind an IP target group, so the same ingress pattern is demonstrated for instance-based and serverless compute. It needed no workflow change to be built, tested, planned and deployed: every CI matrix is discovered from the filesystem.
+
+App Four is deliberately independent: it owns its bucket, queue, function and table, registers nothing with the ALB, and exposes no `app_url`. It demonstrates a different integration shape — work triggered by an object landing in S3 rather than by an HTTP request — with SQS between the bucket and the function so a message that keeps failing ends up in a dead-letter queue instead of vanishing.
 
 The repository demonstrates reusable modules, environment-agnostic inputs with validations, S3-backed remote state with native locking, GitHub OIDC authentication, gated deployments, immutable container images, and automated validation in CI.
 
@@ -55,7 +58,7 @@ The repository demonstrates reusable modules, environment-agnostic inputs with v
 The **Terraform Infrastructure** workflow completed successfully for both stacks. App One was planned, approved through the `production` environment, and applied against the S3 remote backend; App Two was then planned, approved, and applied against the same shared VPC, ALB, and state bucket.
 
 > [!NOTE]
-> App Three was added afterwards and has **not** been applied to AWS, so it is absent from the checks below. CI discovers it like every other root, so it will be format-checked, validated, planned and tested without any workflow edit.
+> App Three and App Four were added afterwards and have **not** been applied to AWS, so they are absent from the checks below. CI discovers them like every other root, so they are format-checked, validated, planned and tested without any workflow edit.
 
 
 | Check | Result |
@@ -157,7 +160,7 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 | Layer | Technology |
 | :-- | :-- |
 | Infrastructure as code | Terraform `>= 1.10.0` (CI pins `1.17.1`), AWS provider `>= 5.0, < 6.0` |
-| Cloud platform | AWS: VPC, EC2, Auto Scaling, ECS on Fargate, ALB, ECR, RDS, S3, IAM, Secrets Manager, CloudWatch, SNS, SSM |
+| Cloud platform | AWS: VPC, EC2, Auto Scaling, ECS on Fargate, Lambda, SQS, DynamoDB, ALB, ECR, RDS, S3, IAM, Secrets Manager, CloudWatch, SNS, SSM |
 | Edge and TLS | ACM certificate validated through Route 53, HTTPS listener with `ELBSecurityPolicy-TLS13-1-2-2021-06`, HTTP→HTTPS `301`, WAFv2 managed rule groups (TLS and WAF are opt-in per stack) |
 | Applications | Python 3.12, Flask `3.1.1`, Gunicorn `23.0.0`, psycopg2 `2.9.10` (App Two) |
 | Containers | `python:3.12-slim`, non-root `appuser`, Docker `HEALTHCHECK`, Gunicorn with 2 workers |
@@ -181,13 +184,13 @@ The ALB does not rewrite paths, so each Flask application exposes its own prefix
 - **Bootstrapped EC2 instances** — user data installs Docker from Ubuntu's `docker.io`, installs AWS CLI v2 from the official installer, retries ECR login and image pulls, and logs everything to `/var/log/user-data.log`.
 - **Secrets kept out of logs** — database credentials are read from Secrets Manager with shell tracing disabled around retrieval, parsing, and `docker run`.
 - **Hardened defaults** — IMDSv2 required, encrypted EBS/RDS/S3, S3 public access blocked with a TLS-only bucket policy, private RDS, ALB-restricted application ports.
-- **Operational visibility** — ALB health checks, ASG ELB health checks with a 300-second grace period, rolling instance refresh, CloudWatch CPU alarm, and enhanced monitoring.
+- **Operational visibility** — ALB health checks, ASG ELB health checks with a 300-second grace period, rolling instance refresh, CloudWatch CPU alarm, enhanced monitoring, and dead-letter-queue plus function-error alarms on App Four's pipeline, both publishing to SNS.
 
 ---
 
 ## Terraform Modules
 
-The repository contains fifteen reusable modules under `modules/`. Each is consumed by at least one application root module.
+The repository contains eighteen reusable modules under `modules/`. Each is consumed by at least one application root module.
 
 | Module | Purpose | Primary resources |
 | :-- | :-- | :-- |
@@ -206,6 +209,9 @@ The repository contains fifteen reusable modules under `modules/`. Each is consu
 | [`rds`](modules/rds) | PostgreSQL instance with a managed master password and private DB subnet group | `aws_db_instance`, `aws_db_subnet_group` |
 | [`autoscale`](modules/autoscale) | Launch template, Auto Scaling Group, target-tracking policy, CloudWatch alarm, instance IAM role | `aws_launch_template`, `aws_autoscaling_group`, `aws_autoscaling_policy`, `aws_cloudwatch_metric_alarm` |
 | [`ecs-service`](modules/ecs-service) | Fargate cluster with Container Insights, task definition, service, and a log group; registers with a target group when one is supplied | `aws_ecs_cluster`, `aws_ecs_task_definition`, `aws_ecs_service`, `aws_cloudwatch_log_group` |
+| [`lambda`](modules/lambda) | Function from a zip package or container image, execution role, bounded log group, and an optional SQS event source mapping | `aws_lambda_function`, `aws_iam_role`, `aws_cloudwatch_log_group`, `aws_lambda_event_source_mapping` |
+| [`sqs`](modules/sqs) | Queue with an optional dead-letter queue, redrive policy, and an optional policy allowing one bucket to deliver notifications | `aws_sqs_queue`, `aws_sqs_queue_policy` |
+| [`dynamodb`](modules/dynamodb) | Table with point-in-time recovery, encryption at rest, optional TTL, and configurable billing mode | `aws_dynamodb_table` |
 
 **Implementation details worth noting**
 
@@ -213,6 +219,8 @@ The repository contains fifteen reusable modules under `modules/`. Each is consu
 - **Validated inputs.** The VPC module enforces matching public/private subnet counts; the security-group module rejects rules without a CIDR or source SG and inverted port ranges; the RDS module requires a final snapshot identifier when snapshots are not skipped; `ecr_image_tag` rejects empty values and `latest`.
 - **Reusable runtime IAM.** The `app-role` module owns the App Two EC2 role and instance profile; `iam-policy` creates its scoped ECR/Secrets Manager policy. The legacy `iam-role` interface remains available.
 - **Purchasing options kept minimal.** App One disables NAT gateways, so private subnets host only the database and have no outbound internet path.
+- **The queue is the retry buffer.** S3 cannot invoke a function directly, so `modules/sqs` gives the pipeline a queue whose redrive policy moves a message to `<name>-dlq` after `max_receive_count` failed deliveries, retaining it there for 14 days.
+- **One artifact type per function.** `modules/lambda` accepts either a zip package or an image URI and nulls the other's attributes, so the same module serves a source-only handler and a containerised one.
 
 ---
 
@@ -282,6 +290,31 @@ The routing rules live on the HTTPS listener, and App Two and App Three find it 
 
 </details>
 
+### Event Pipeline
+
+App Four is a chain of four services with no request/response path:
+
+```text
+upload  ->  S3 bucket  --notification-->  SQS queue  --poll-->  Lambda  -->  DynamoDB table
+                                              |
+                                              +--redrive--> SQS dead-letter queue
+```
+
+`app-four-<bucket>` receives uploads. Every `s3:ObjectCreated:*` event is delivered to the `app-four-events` queue, whose policy allows only the S3 service and only for that bucket. The `app-four` function polls the queue in batches of ten with a maximum concurrency of two, reads each object, hashes it, and writes one item per object to `app-four-records`, keyed `"<bucket>/<key>"` so reprocessing replaces rather than duplicates an item.
+
+Failures are bounded at both layers. A slow or failing batch is retried, and after `max_receive_count` (default five) deliveries SQS moves the message to `app-four-events-dlq`, which keeps it for 14 days — the message is preserved for inspection instead of disappearing. Objects larger than 1 MiB are acknowledged without being read, so one oversized upload cannot cycle through the queue.
+
+A preserved message nobody looks at is still a silent failure, so two CloudWatch alarms publish to the stack's own SNS topic, `app-four-alarms` (SSE with the AWS-managed `alias/aws/sns` key):
+
+| Alarm | Metric | Fires when |
+| :-- | :-- | :-- |
+| `app-four-dlq-not-empty` | `AWS/SQS ApproximateNumberOfMessagesVisible` on `app-four-events-dlq` | One message reached the dead-letter queue, so an object failed every retry |
+| `app-four-errors` | `AWS/Lambda Errors` on `app-four` | An invocation threw; the queue retries it, and the alarm above reports the ones that never succeed |
+
+Missing data is treated as not breaching, so an idle pipeline stays `OK`. Set `alarm_email` to subscribe an address, or leave it `null` and attach subscribers to `alarm_topic_arn` yourself.
+
+The function's role is scoped to `dynamodb:PutItem`/`UpdateItem` on that one table, `s3:GetObject` on that one bucket, and receive/delete on that one queue, plus the AWS-managed basic execution policy for logs.
+
 ### Auto Scaling
 
 `app-two-asg` has a desired capacity of 1, minimum 1, and maximum 2, with ELB health checks, a 300-second health-check grace period, a 300-second default cooldown, and a rolling `instance_refresh` (`min_healthy_percentage = 50`, `instance_warmup = 300`) so launch template changes replace instances without dropping below capacity. A target-tracking policy keeps average ASG CPU near the configured threshold, and a CloudWatch alarm reports sustained high CPU.
@@ -330,7 +363,7 @@ Each application owns an ECR repository (`app-one`, `app-two`, `app-three`) with
 
 ## Applications
 
-All three applications are Flask services served by Gunicorn on port `5000`, built from `python:3.12-slim`, and run as a non-root `appuser`. Each image defines a Docker `HEALTHCHECK` against `/health`.
+The three containerised applications are Flask services served by Gunicorn on port `5000`, built from `python:3.12-slim`, and run as a non-root `appuser`. Each image defines a Docker `HEALTHCHECK` against `/health`.
 
 ### App One
 
@@ -370,6 +403,29 @@ A stateless service that proves the same ingress pattern works for serverless co
 | `/ready` | Readiness payload |
 
 The target group's health check calls `/health` on the task directly; browsers reach the prefixed routes through the `/app-three/*` listener rule. App Three serves no dashboard — it exists to isolate the Fargate path from the EC2 ones.
+
+### App Four
+
+An event consumer, not a web service: it has no listener, no container and no ALB rule. Its behaviour is the handler in `apps/app-four/src/handler.py`:
+
+1. Parse each SQS message body as an S3 event, URL-decoding the object key (`+` is a space, `%2F` is `/`).
+2. Read the object through the Lambda runtime's `boto3` — the runtime provides it, so there is no `requirements.txt`.
+3. Hash the bytes with SHA-256 and write one DynamoDB item describing the object.
+
+The suite in `apps/app-four/tests` exercises the parsing and item building directly and monkeypatches the two I/O helpers, so it needs no credentials:
+
+```bash
+cd apps/app-four && pytest -q   # 16 tests
+```
+
+To exercise the deployed pipeline:
+
+```bash
+aws s3 cp README.md "s3://$(terraform -chdir=apps/app-four output -raw bucket_name)/uploads/readme.md"
+aws dynamodb scan --table-name "$(terraform -chdir=apps/app-four output -raw table_name)"
+aws sqs receive-message --queue-url "$(terraform -chdir=apps/app-four output -raw dlq_url)"   # empty unless something failed
+aws cloudwatch describe-alarms --alarm-name-prefix app-four   # both alarms should be OK
+```
 
 ### PostgreSQL Integration
 
@@ -494,6 +550,7 @@ All root modules use the S3 backend `terraform-aws-modular-state-sherry-2026` in
 | `apps/app-one` | `apps/app-one/terraform.tfstate` |
 | `apps/app-two` | `apps/app-two/terraform.tfstate` |
 | `apps/app-three` | `apps/app-three/terraform.tfstate` |
+| `apps/app-four` | `apps/app-four/terraform.tfstate` |
 
 Those keys are the `prod` environment. The deploy workflow can also target `staging` or `dev`, which move to `envs/<environment>/apps/<app>/terraform.tfstate`.
 
@@ -548,13 +605,19 @@ terraform-aws-modular/
 │   │   ├── src/app.py
 │   │   ├── src/ui/            # Static console served at /app-two/ui
 │   │   └── tests/test_app.py
-│   └── app-three/                # Root module: ECS Fargate, ECR, ALB rule
-│       ├── Dockerfile
-│       ├── compose.yaml
+│   ├── app-three/                # Root module: ECS Fargate, ECR, ALB rule
+│   │   ├── Dockerfile
+│   │   ├── compose.yaml
+│   │   ├── main.tf
+│   │   ├── requirements-dev.txt
+│   │   ├── src/app.py
+│   │   └── tests/test_app.py
+│   └── app-four/                 # Root module: S3 -> SQS -> Lambda -> DynamoDB
+│       ├── envs/                 # Per-environment tags, like the other roots
 │       ├── main.tf
 │       ├── requirements-dev.txt
-│       ├── src/app.py
-│       └── tests/test_app.py
+│       ├── src/handler.py
+│       └── tests/test_handler.py
 ├── bootstrap/                    # State bucket and existing OIDC/role lookups
 ├── docs/                         # Architecture and deployment screenshots
 ├── iam/                          # Trust policies and deploy-role permissions
@@ -565,7 +628,10 @@ terraform-aws-modular/
 │   ├── ec2/
 │   ├── ecr/
 │   ├── ecs-service/              # Fargate cluster, task definition, service
+│   ├── dynamodb/                 # Table with PITR, encryption and optional TTL
 │   ├── iam-role/
+│   ├── lambda/                   # Function, role, log group, SQS trigger
+│   ├── sqs/                      # Queue with dead-letter queue and redrive policy
 │   ├── rds/
 │   ├── route53/                  # Alias record for the custom domain
 │   ├── s3/
@@ -660,6 +726,19 @@ terraform apply tfplan
 
 Or dispatch **Terraform Infrastructure** with `app=app-three`; its smoke test polls `/app-three/health` through the shared ALB. Fargate replaces the task in place when the image tag changes, and `desired_count = 0` stops the task without destroying the service.
 
+### 7. Deploy App Four
+
+App Four is independent of the other stacks: it needs no image published, no VPC and no ALB, so it can be deployed before or after them.
+
+```bash
+cd apps/app-four
+terraform init
+terraform plan -out=tfplan
+terraform apply tfplan
+```
+
+Or dispatch **Terraform Infrastructure** with `app=app-four`. It publishes no `app_url`, so the workflow skips the HTTP smoke test for this stack and reports that it did. The apply also creates `app-four-alarms`; pass `-var="alarm_email=<address>"` (or set `alarm_email` in a variable file) to subscribe it.
+
 ---
 
 ## Testing
@@ -700,7 +779,7 @@ curl -s localhost:5000/db-health         # PostgreSQL connectivity
 Application tests (what `app-tests.yml` runs):
 
 ```bash
-for app in app-one app-two app-three; do
+for app in app-one app-two app-three app-four; do
   (cd "apps/$app" && pip install -r requirements-dev.txt && pytest -q)
 done
 ```
@@ -766,6 +845,7 @@ The stack is sized for a demo account, but it is not free:
 | **RDS** | `db.t3.micro` single-AZ with 20 GiB gp3 and one-day backups. |
 | **EC2** | One `t3.micro` for App One and one to two for App Two. |
 | **ECS Fargate** | One `0.25` vCPU / `512` MiB task, billed per second while it runs. |
+| **Lambda, SQS, DynamoDB** | Per-invocation requests, a mostly idle queue, and one on-demand table — cents at this volume. |
 | **NAT gateway** | None — App One sets `enable_nat_gateway = false`, avoiding the largest recurring networking charge. |
 | **ECR and S3** | Small image and object storage, with lifecycle rules limiting growth. |
 | **CloudWatch** | One metric alarm and optional enhanced monitoring. |
@@ -797,4 +877,4 @@ Destroy App Two and App One when the environment is not in use. RDS and the ALB 
 
 ## Project Summary
 
-`terraform-aws-modular` provisions a three-application AWS environment entirely with Terraform, using fifteen reusable modules to build a shared VPC and Application Load Balancer — with optional ACM-issued TLS, Route 53 and a WAF — in one stack, an Auto Scaling Group with private RDS PostgreSQL, managed secrets, S3, and ECR in another, and an ECS Fargate service attached to the same ingress in a third. All three Flask applications run as non-root Gunicorn containers on port 5000, receive immutable commit-tagged images from ECR, and are reachable through path-based ALB routing. GitHub Actions handles formatting, validation, Checkov scanning, pull-request and mainline plans, SHA-tagged image publishing, and a manually approved deploy/destroy workflow that authenticates through OIDC and applies a reviewed saved plan against S3 remote state with native locking. The project demonstrates modular infrastructure design, secure credential handling, gated CI/CD, and operating a dependent multi-stack AWS deployment end to end.
+`terraform-aws-modular` provisions a four-application AWS environment entirely with Terraform, using eighteen reusable modules to build a shared VPC and Application Load Balancer — with optional ACM-issued TLS, Route 53 and a WAF — in one stack, an Auto Scaling Group with private RDS PostgreSQL, managed secrets, S3, and ECR in another, and an ECS Fargate service attached to the same ingress in a third. All three Flask applications run as non-root Gunicorn containers on port 5000, receive immutable commit-tagged images from ECR, and are reachable through path-based ALB routing. GitHub Actions handles formatting, validation, Checkov scanning, pull-request and mainline plans, SHA-tagged image publishing, and a manually approved deploy/destroy workflow that authenticates through OIDC and applies a reviewed saved plan against S3 remote state with native locking. The project demonstrates modular infrastructure design, secure credential handling, gated CI/CD, and operating a dependent multi-stack AWS deployment end to end.

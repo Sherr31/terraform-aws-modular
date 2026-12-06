@@ -9,8 +9,13 @@
 # Terraform plans and crash logs
 *.tfplan
 tfplan
+tfplan.json
 crash.log
 crash.*.log
+
+# Module directories are consumed by root modules and do not need their own
+# provider lock files. Keep root-module lock files tracked.
+modules/*/.terraform.lock.hcl
 
 # Sensitive Terraform variables
 *.tfvars
@@ -38,6 +43,14 @@ override.tf.json
 .idea/
 .DS_Store
 
+# Lambda deployment package, rebuilt by terraform plan
+apps/app-four/build/
+
 # Python
 __pycache__/
+.pytest_cache/
+.venv/
+venv/
 *.pyc
+.coverage
+htmlcov/
