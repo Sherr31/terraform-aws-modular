@@ -506,7 +506,7 @@ Application behaviour is validated separately: `app-tests.yml` runs each app's `
 
 `docker-publish.yml` diffs the push against `github.event.before` (falling back to `HEAD~1`, or to building every application when there is no usable base) and rebuilds only applications whose `src/`, `Dockerfile`, or `requirements.txt` changed. A manual dispatch takes an `apps` input instead — comma-separated names, or `all` — so images can be rebuilt after a repository is recreated without committing an application change. Each selected application is then built by the same matrix job, so a new app with a `Dockerfile` needs no workflow edit. Authentication uses the `github-actions-ecr-publisher` role through OIDC, and images are pushed with the commit SHA as the only tag, matching the immutable repositories.
 
-The repositories themselves are Terraform resources in each app stack, not something the workflow creates. For a first deployment, use **Terraform Infrastructure** with `action=bootstrap-ecr` to create only that app's ECR repository and lifecycle policy. The publisher then checks `ecr:DescribeRepositories` before building; AWS errors are surfaced so missing repositories can be distinguished from permission or account problems. The publisher policy grants push and pull-layer actions on `repository/app-*`, so a new application needs no IAM edit either.
+The repositories themselves are Terraform resources in each app stack. For a first deployment, use **Terraform Infrastructure** with `action=bootstrap-ecr` to create only that app's ECR repository and lifecycle policy. After the confirmed apply, that workflow automatically dispatches **Build and Push Docker Images** for the selected app. Wait for its build job to succeed, then use the published SHA when deploying. The publisher checks `ecr:DescribeRepositories` before building and surfaces AWS errors; its role already grants push and pull-layer actions on `repository/app-*`.
 
 ### Infrastructure Deployment
 
@@ -683,9 +683,9 @@ To serve HTTPS, also set `domain_name` and `hosted_zone_id` in `apps/app-one` �
 
 ### 2. Bootstrap App One's ECR repository and publish its image
 
-The first image cannot be published until its Terraform-managed ECR repository exists. Run **Terraform Infrastructure** with `app=app-one`, `environment=prod`, `action=bootstrap-ecr`, `confirm=yes`, then approve the `production` deployment. This applies only `module.ecr`; it does not create the VPC, ALB, or instance.
+The first image cannot be published until its Terraform-managed ECR repository exists. Run **Terraform Infrastructure** with `app=app-one`, `environment=prod`, `action=bootstrap-ecr`, `confirm=yes`, then approve the `production` deployment. This applies only `module.ecr`; it does not create the VPC, ALB, or instance. Once the apply succeeds, image publishing starts automatically—wait for **Build and Push app-one** to succeed.
 
-Then run **Build and Push Docker Images** manually on `main` with `apps=app-one`. Copy the SHA from the run summary and set `ecr_image_tag` to that value in `apps/app-one/envs/prod.tfvars`.
+Copy the SHA from the automatically triggered publish run and set `ecr_image_tag` to that value in `apps/app-one/envs/prod.tfvars`.
 
 ### 3. Deploy App One
 
