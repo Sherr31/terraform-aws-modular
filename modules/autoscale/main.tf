@@ -29,13 +29,11 @@ locals {
   db_enabled = var.db_secret_arn != null
 }
 
-module "ecr_read_only_policy" {
-  source = "../iam-policy"
+resource "aws_iam_role_policy" "ecr_read_only" {
+  name = "${local.role_name}-ecr-read-only"
+  role = module.app_role.role_name
 
-  name        = "${local.role_name}-ecr-read-only"
-  description = "Allow ${var.name} instances to pull their application image"
-
-  policy_json = jsonencode({
+  policy = jsonencode({
     Version = "2012-10-17"
     Statement = concat(
       [
@@ -68,19 +66,14 @@ module "ecr_read_only_policy" {
       ] : []
     )
   })
-
-  tags = var.tags
 }
 
 module "app_role" {
   source = "../app-role"
 
-  role_name   = local.role_name
-  description = "Runtime role for ${var.name} EC2 instances"
-  policy_arns = ["arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"]
-  named_policy_arns = {
-    ecr_read_only = module.ecr_read_only_policy.policy_arn
-  }
+  role_name               = local.role_name
+  description             = "Runtime role for ${var.name} EC2 instances"
+  policy_arns             = ["arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"]
   create_instance_profile = true
   instance_profile_name   = local.profile_name
   tags                    = var.tags
