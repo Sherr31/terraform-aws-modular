@@ -4,6 +4,12 @@ variable "identifier" {
   type        = string
 }
 
+variable "subnet_group_name" {
+  description = "Optional custom name for the DB subnet group"
+  type        = string
+  default     = null
+}
+
 variable "engine" {
   description = "Database engine"
   type        = string

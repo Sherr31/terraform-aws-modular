@@ -13,6 +13,12 @@ data "aws_vpc" "app_one_vpc" {
   }
 }
 
+locals {
+  vpc_id_suffix        = substr(data.aws_vpc.app_one_vpc.id, 4, 8)
+  target_group_name    = "${var.app_name}-tg-${local.vpc_id_suffix}"
+  db_subnet_group_name = "${var.db_identifier}-subnet-group-${local.vpc_id_suffix}"
+}
+
 # Fetch existing public subnets in the app-one VPC
 data "aws_subnets" "app_one_public" {
   filter {
@@ -161,7 +167,7 @@ module "ecr" {
 # --- Shared ALB Target Group for App Two ---
 
 resource "aws_lb_target_group" "app_two" {
-  name                 = "${var.app_name}-tg"
+  name                 = local.target_group_name
   port                 = 5000
   protocol             = "HTTP"
   vpc_id               = data.aws_vpc.app_one_vpc.id
@@ -180,7 +186,7 @@ resource "aws_lb_target_group" "app_two" {
   }
 
   tags = merge(var.tags, {
-    Name      = "${var.app_name}-tg"
+    Name      = local.target_group_name
     ManagedBy = "Terraform"
     Module    = "app-two"
   })
@@ -276,10 +282,11 @@ module "autoscale" {
 module "rds" {
   source = "../../modules/rds"
 
-  identifier     = var.db_identifier
-  engine         = "postgres"
-  engine_version = "16"
-  instance_class = "db.t3.micro"
+  identifier        = var.db_identifier
+  subnet_group_name = local.db_subnet_group_name
+  engine            = "postgres"
+  engine_version    = "16"
+  instance_class    = "db.t3.micro"
 
   allocated_storage     = 20
   max_allocated_storage = 100

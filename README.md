@@ -66,7 +66,7 @@ The **Terraform Infrastructure** workflow completed successfully for both stacks
 | `Terraform Infrastructure` — saved plan, production approval, `terraform apply` | Passed for `app-one`, then `app-two` |
 | `app-one-alb` DNS — `/`, `/app-one`, `/app-one/health` | `200 OK` from App One |
 | `app-one-alb` DNS — `/app-two`, `/app-two/health` | `200 OK` from App Two through the priority-`20` listener rule |
-| `app-two-asg` | At desired capacity with healthy targets in `app-two-tg` |
+| `app-two-asg` | At desired capacity with healthy targets in the VPC-specific App Two target group |
 | `app-two-postgres` | Available, private, encrypted |
 | ECR image tags | Commit-SHA tags pinned in each stack's `ecr_image_tag` |
 | Terraform CI, Terraform Plan, Build and Push Docker Images | Passing |
@@ -259,7 +259,7 @@ App Three runs on ECS Fargate: one task with `0.25` vCPU and `512` MiB, register
 
 ### Load Balancing
 
-App One creates the internet-facing `app-one-alb` in both public subnets with an HTTP/80 listener, plus a 443 listener once a domain is configured. The default action forwards to the App One target group. App Two adds a second target group (`app-two-tg`) and a listener rule at priority `20` matching `/app-two` and `/app-two/*`; App Three adds `app-three-tg` at priority `30` matching `/app-three` and `/app-three/*`.
+App One creates the internet-facing `app-one-alb` in both public subnets with an HTTP/80 listener, plus a 443 listener once a domain is configured. The default action forwards to the App One target group. App Two adds a second target group (`app-two-tg-<vpc-id-suffix>`) and a listener rule at priority `20` matching `/app-two` and `/app-two/*`; including the VPC suffix allows a replacement target group to be created before the old one is removed during VPC migration. App Three adds `app-three-tg` at priority `30` matching `/app-three` and `/app-three/*`.
 
 All three target groups use `GET /health` with a `200-399` matcher, 30-second interval, 5-second timeout, two healthy and three unhealthy thresholds, and a 30-second deregistration delay. The two EC2 groups use `instance` targets; the Fargate group uses `ip` targets.
 

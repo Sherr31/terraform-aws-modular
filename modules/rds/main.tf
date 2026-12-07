@@ -1,9 +1,17 @@
+locals {
+  subnet_group_name = (
+    var.subnet_group_name != null
+    ? var.subnet_group_name
+    : "${var.identifier}-subnet-group"
+  )
+}
+
 resource "aws_db_subnet_group" "this" {
-  name       = "${var.identifier}-subnet-group"
+  name       = local.subnet_group_name
   subnet_ids = var.subnet_ids
 
   tags = merge(var.tags, {
-    Name      = "${var.identifier}-subnet-group"
+    Name      = local.subnet_group_name
     ManagedBy = "Terraform"
     Module    = "rds"
   })
