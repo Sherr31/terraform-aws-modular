@@ -192,6 +192,15 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      - name: Upload App Four Lambda package
+        if: ${{ inputs.app == 'app-four' && inputs.action == 'deploy' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-lambda-package-${{ inputs.environment }}
+          path: apps/app-four/build/handler.zip
+          retention-days: 1
+          if-no-files-found: error
+
   execute:
     name: Execute Terraform Action
     runs-on: ubuntu-latest
@@ -225,6 +234,13 @@ jobs:
         with:
           name: terraform-plan-${{ inputs.app }}-${{ inputs.environment }}
           path: apps/${{ inputs.app }}
+
+      - name: Download App Four Lambda package
+        if: ${{ inputs.app == 'app-four' && inputs.action == 'deploy' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-lambda-package-${{ inputs.environment }}
+          path: apps/app-four/build
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4

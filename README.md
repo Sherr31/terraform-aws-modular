@@ -515,7 +515,7 @@ The deploy workflow separates planning from execution:
 1. The `plan` job assumes `github-actions-terraform-plan` in the `terraform-deployment` environment and saves `tfplan`. It plans the dispatched environment: `prod` keeps the key in `backend.tf`, while `staging` and `dev` are redirected with `-backend-config=key=envs/<environment>/apps/<app>/terraform.tfstate`.
 2. The `execute` job only runs when `confirm` is `yes`, uses the `production` environment with required reviewers, and assumes `github-actions-terraform-deploy`.
 3. Before applying, it renders the saved plan as JSON and compares the planned `app_name` with the dispatch input, refusing to apply a plan for the wrong application.
-4. `terraform apply tfplan` runs against exactly the reviewed plan.
+4. `terraform apply tfplan` runs against exactly the reviewed plan. For App Four, the Lambda ZIP generated during planning is uploaded and restored in the execute job alongside the saved plan.
 5. On a deploy, a smoke test polls `/<app>/health` through the shared ALB for up to five minutes and fails the run if the endpoint never returns `200`. Destroy and `bootstrap-ecr` runs skip the check.
 
 <details>
