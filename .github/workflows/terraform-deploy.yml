@@ -145,6 +145,7 @@ jobs:
       - name: Generate deployment or destroy plan
         shell: bash
         env:
+          APP: ${{ inputs.app }}
           TF_ENVIRONMENT: ${{ inputs.environment }}
         run: |
           set -euo pipefail
@@ -163,6 +164,18 @@ jobs:
               # One-time bootstrap: create only the image repository so the
               # publisher can push an image before the full app is deployed.
               args+=(-target=module.ecr)
+              if [ "${APP}" = "app-two" ]; then
+                # Terraform must include these addresses to complete the
+                # autoscale IAM state moves during the targeted bootstrap.
+                args+=(
+                  -target=module.autoscale.aws_iam_instance_profile.this
+                  -target=module.autoscale.aws_iam_role.this
+                  -target=module.autoscale.aws_iam_role_policy_attachment.ssm_managed_instance_core
+                  -target=module.autoscale.module.app_role.aws_iam_instance_profile.this
+                  -target=module.autoscale.module.app_role.aws_iam_role.this
+                  -target=module.autoscale.module.app_role.aws_iam_role_policy_attachment.this
+                )
+              fi
               ;;
           esac
 
