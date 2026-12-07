@@ -77,10 +77,10 @@ module "app_role" {
 
   role_name   = local.role_name
   description = "Runtime role for ${var.name} EC2 instances"
-  policy_arns = [
-    "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
-    module.ecr_read_only_policy.policy_arn,
-  ]
+  policy_arns = ["arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"]
+  named_policy_arns = {
+    ecr_read_only = module.ecr_read_only_policy.policy_arn
+  }
   create_instance_profile = true
   instance_profile_name   = local.profile_name
   tags                    = var.tags

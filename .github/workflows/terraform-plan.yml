@@ -11,6 +11,12 @@ on:
       - ".github/workflows/terraform-plan.yml"
 
   workflow_dispatch:
+    inputs:
+      apps:
+        description: Application roots to plan, comma-separated, or "all"
+        required: false
+        default: all
+        type: string
 
 permissions:
   contents: read
@@ -35,14 +41,29 @@ jobs:
       - name: Find application root modules
         id: find
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REQUESTED_APPS: ${{ inputs.apps }}
         run: |
           set -euo pipefail
 
           apps=()
-          for dir in apps/*/; do
-            [ -f "${dir}main.tf" ] || continue
-            apps+=("$(basename "$dir")")
-          done
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${REQUESTED_APPS:-all}" != "all" ]; then
+            IFS=',' read -r -a requested_apps <<< "$REQUESTED_APPS"
+            for app in "${requested_apps[@]}"; do
+              app="${app//[[:space:]]/}"
+              if ! [[ "$app" =~ ^[A-Za-z0-9_-]+$ ]] || [ ! -f "apps/$app/main.tf" ]; then
+                echo "::error::'$app' is not an application root under apps/."
+                exit 1
+              fi
+              apps+=("$app")
+            done
+          else
+            for dir in apps/*/; do
+              [ -f "${dir}main.tf" ] || continue
+              apps+=("$(basename "$dir")")
+            done
+          fi
 
           json="$(printf '%s\n' "${apps[@]:-}" | jq -R -s -c 'split("\n") | map(select(length > 0))')"
           echo "apps=${json}" >> "$GITHUB_OUTPUT"

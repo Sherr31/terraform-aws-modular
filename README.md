@@ -461,8 +461,8 @@ curl -s http://localhost:5003/app-three/health
 | :-- | :-- | :-- |
 | [`app-tests.yml`](.github/workflows/app-tests.yml) | Pull request or push to `main` touching `apps/**` | Installs each app's `requirements-dev.txt` and runs its `pytest` smoke suite on Python 3.12 |
 | [`terraform-ci.yml`](.github/workflows/terraform-ci.yml) | Pull request or push to `main` | `terraform fmt -check -recursive -diff`, then `terraform init -backend=false` and `terraform validate` across every discovered directory, then a Checkov scan |
-| [`terraform-plan.yml`](.github/workflows/terraform-plan.yml) | Push to `main` touching `modules/`, `apps/`, or `bootstrap/`; manual dispatch | Discovers the roots under `apps/` and plans them in parallel using the plan role |
-| [`terraform-deploy.yml`](.github/workflows/terraform-deploy.yml) | Manual dispatch (`app`, `environment`, `action`, `confirm`) | Validates the `app` input against `apps/`, generates a saved plan from the selected environment's state key and variable file, gates execution on the `production` environment, verifies the plan's `app_name`, then applies the saved plan |
+| [`terraform-plan.yml`](.github/workflows/terraform-plan.yml) | Push to `main` touching `modules/`, `apps/`, or `bootstrap/`; manual dispatch | Discovers app roots; manual dispatch can plan a comma-separated selection or all roots |
+| [`terraform-deploy.yml`](.github/workflows/terraform-deploy.yml) | Manual dispatch (`app`, `environment`, `action`, `confirm`) | Validates the app, creates a saved deploy, destroy, or ECR-bootstrap plan for the selected state, gates execution on the `production` environment, verifies the plan's `app_name`, then applies it |
 | [`docker-publish.yml`](.github/workflows/docker-publish.yml) | Push to `main` touching application source or Dockerfiles | Diffs the push to find changed applications, then builds and pushes `<app>:<sha>` for each in a matrix with Buildx and GitHub Actions cache |
 
 ### Validation in CI
@@ -506,7 +506,7 @@ Application behaviour is validated separately: `app-tests.yml` runs each app's `
 
 `docker-publish.yml` diffs the push against `github.event.before` (falling back to `HEAD~1`, or to building every application when there is no usable base) and rebuilds only applications whose `src/`, `Dockerfile`, or `requirements.txt` changed. A manual dispatch takes an `apps` input instead — comma-separated names, or `all` — so images can be rebuilt after a repository is recreated without committing an application change. Each selected application is then built by the same matrix job, so a new app with a `Dockerfile` needs no workflow edit. Authentication uses the `github-actions-ecr-publisher` role through OIDC, and images are pushed with the commit SHA as the only tag, matching the immutable repositories.
 
-The repositories themselves are Terraform resources in each app stack, not something the workflow creates. A build job therefore checks `ecr:DescribeRepositories` for its repository before building and fails with an explicit "deploy that stack first" message instead of a buildx push error. The publisher policy grants push and pull-layer actions on `repository/app-*`, so a new application needs no IAM edit either.
+The repositories themselves are Terraform resources in each app stack, not something the workflow creates. For a first deployment, use **Terraform Infrastructure** with `action=bootstrap-ecr` to create only that app's ECR repository and lifecycle policy. The publisher then checks `ecr:DescribeRepositories` before building; AWS errors are surfaced so missing repositories can be distinguished from permission or account problems. The publisher policy grants push and pull-layer actions on `repository/app-*`, so a new application needs no IAM edit either.
 
 ### Infrastructure Deployment
 
@@ -516,7 +516,7 @@ The deploy workflow separates planning from execution:
 2. The `execute` job only runs when `confirm` is `yes`, uses the `production` environment with required reviewers, and assumes `github-actions-terraform-deploy`.
 3. Before applying, it renders the saved plan as JSON and compares the planned `app_name` with the dispatch input, refusing to apply a plan for the wrong application.
 4. `terraform apply tfplan` runs against exactly the reviewed plan.
-5. On a deploy, a smoke test polls `/app-one/health` or `/app-two/health` through the shared ALB for up to five minutes and fails the run if the endpoint never returns `200`. Destroy runs skip the check.
+5. On a deploy, a smoke test polls `/<app>/health` through the shared ALB for up to five minutes and fails the run if the endpoint never returns `200`. Destroy and `bootstrap-ecr` runs skip the check.
 
 <details>
 <summary><b>Deployment screenshots</b> — dispatch inputs, approval gate, and destroy path</summary>
@@ -681,57 +681,27 @@ Set `ssh_allowed_cidr` only if SSH is required. It defaults to `null`, so no `22
 
 To serve HTTPS, also set `domain_name` and `hosted_zone_id` in `apps/app-one` — both or neither, the validation enforces it — and optionally `enable_waf = true`. The zone must be authoritative for the name, because ACM validates through DNS. Then set `alb_listener_port = 443` and `public_url = "https://<domain>"` in `apps/app-two` and `apps/app-three`, which moves their path rules onto the HTTPS listener and points the deploy smoke test at the right scheme. Apply App One first: the 443 listener has to exist before the other stacks look it up.
 
-### 2. Deploy App One
+### 2. Bootstrap App One's ECR repository and publish its image
 
-App One must exist first: it creates the VPC, ALB, subnets, and ALB security group that App Two discovers.
+The first image cannot be published until its Terraform-managed ECR repository exists. Run **Terraform Infrastructure** with `app=app-one`, `environment=prod`, `action=bootstrap-ecr`, `confirm=yes`, then approve the `production` deployment. This applies only `module.ecr`; it does not create the VPC, ALB, or instance.
 
-```bash
-cd apps/app-one
-terraform init
-terraform plan -out=tfplan
-terraform apply tfplan
-```
+Then run **Build and Push Docker Images** manually on `main` with `apps=app-one`. Copy the SHA from the run summary and set `ecr_image_tag` to that value in `apps/app-one/envs/prod.tfvars`.
 
-Or run **Terraform Infrastructure** with `app=app-one`, `action=deploy`, `confirm=yes`, then approve the `production` deployment. The application field is free text and is validated against `apps/<app>/main.tf` before any AWS credential is assumed, so a new stack needs no workflow change.
+### 3. Deploy App One
 
-### 3. Publish application images
+App One creates the shared VPC, ALB, subnets, and ALB security group that App Two and App Three discover. With the image already present in ECR, run **Terraform Infrastructure** with `app=app-one`, `environment=prod`, `action=deploy`, `confirm=yes`, then approve the deployment. The new instance can pull its pinned image during bootstrap, and the workflow smoke test checks `/app-one/health`.
 
-Push a change under `apps/app-one/src/`, `apps/app-one/Dockerfile`, or `apps/app-one/requirements.txt` (and equivalently for App Two) to `main`, or dispatch **Build and Push Docker Images** with `apps=all`. The workflow publishes `app-one:<commit-sha>`, `app-two:<commit-sha>` and `app-three:<commit-sha>`, and the run summary prints the exact tag to use.
+For later image releases, publish the new SHA and update `ecr_image_tag`; Terraform updates the launch template and replaces the standalone instance.
 
-> [!IMPORTANT]
-> The ECR repositories belong to the app stacks, so the stack has to be applied before its first image can be published. App One therefore needs one apply to create `app-one`'s repository, and its instance starts before any image exists — pin `ecr_image_tag` to the published SHA and apply App One again so the instance boots with the image present.
+### 4. Bootstrap and deploy App Two
 
-### 4. Pin the image tags
+App Two depends on App One's VPC and ALB. After App One is healthy, run **Terraform Infrastructure** for `app-two` with `action=bootstrap-ecr`, publish it manually with `apps=app-two`, and set the published SHA in `apps/app-two/envs/prod.tfvars`. Then run the same workflow with `action=deploy` to create the ASG, RDS instance, secret permissions, S3 bucket, target group, and `/app-two` listener rule.
 
-Set `ecr_image_tag` in `apps/app-one/variables.tf` or `apps/app-two/variables.tf` (or pass `-var="ecr_image_tag=<sha>"`) to the published SHA. The variable rejects empty tags and `latest`. Both stacks currently pin the commit-SHA tag `02f727c4e297fe1d68dba8feb9539e30cacec871`.
+### 5. Bootstrap and deploy App Three
 
-### 5. Deploy App Two
+App Three also depends on App One's ALB. Bootstrap its ECR repository, manually publish with `apps=app-three`, and set the published SHA in `apps/app-three/envs/prod.tfvars` before the full `action=deploy`. The deploy workflow then smoke-tests `/app-three/health`.
 
-```bash
-cd apps/app-two
-terraform init
-terraform plan -out=tfplan
-terraform apply tfplan
-```
-
-Or dispatch **Terraform Infrastructure** with `app=app-two`. App Two creates its ASG, RDS instance, secret permissions, S3 bucket, ECR repository, target group, and the `/app-two` listener rule on the shared ALB.
-
-New image tags for an existing stack update the launch template or EC2 user data; the ASG performs a rolling refresh and the standalone instance is replaced.
-
-### 6. Deploy App Three
-
-Publish first: App Three is pinned to a commit-SHA tag like the others, and its repository starts empty, so the first apply only succeeds once **Build and Push Docker Images** has published `app-three:<sha>`.
-
-```bash
-cd apps/app-three
-terraform init
-terraform plan -out=tfplan
-terraform apply tfplan
-```
-
-Or dispatch **Terraform Infrastructure** with `app=app-three`; its smoke test polls `/app-three/health` through the shared ALB. Fargate replaces the task in place when the image tag changes, and `desired_count = 0` stops the task without destroying the service.
-
-### 7. Deploy App Four
+### 6. Deploy App Four
 
 App Four is independent of the other stacks: it needs no image published, no VPC and no ALB, so it can be deployed before or after them.
 

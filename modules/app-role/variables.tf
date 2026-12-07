@@ -35,9 +35,15 @@ variable "trusted_service_principals" {
 }
 
 variable "policy_arns" {
-  description = "Managed policy ARNs to attach to the application role"
+  description = "Managed policy ARNs to attach to the application role; values must be known during planning"
   type        = list(string)
   default     = []
+}
+
+variable "named_policy_arns" {
+  description = "Map of stable attachment keys to managed policy ARNs; ARNs may be unknown until apply"
+  type        = map(string)
+  default     = {}
 }
 
 variable "permissions_boundary_arn" {

@@ -23,6 +23,7 @@ on:
         required: true
         type: choice
         options:
+          - bootstrap-ecr
           - deploy
           - destroy
 
@@ -65,6 +66,7 @@ jobs:
         shell: bash
         env:
           APP: ${{ inputs.app }}
+          ACTION: ${{ inputs.action }}
         run: |
           set -euo pipefail
 
@@ -76,6 +78,11 @@ jobs:
           if [ ! -f "apps/$APP/main.tf" ]; then
             echo "::error::'$APP' has no apps/$APP/main.tf. Refusing to plan."
             echo "Available applications: $(cd apps && ls -d */ | tr -d '/' | tr '\n' ' ')"
+            exit 1
+          fi
+
+          if [ "$ACTION" = "bootstrap-ecr" ] && ! grep -qE 'module "ecr"' "apps/$APP/main.tf"; then
+            echo "::error::'$APP' does not define a Terraform-managed ECR repository."
             exit 1
           fi
 
@@ -148,9 +155,16 @@ jobs:
           # sizing), so everything else continues to come from variables.tf.
           args+=("-var-file=envs/${TF_ENVIRONMENT}.tfvars")
 
-          if [ "${{ inputs.action }}" = "destroy" ]; then
-            args+=(-destroy)
-          fi
+          case "${{ inputs.action }}" in
+            destroy)
+              args+=(-destroy)
+              ;;
+            bootstrap-ecr)
+              # One-time bootstrap: create only the image repository so the
+              # publisher can push an image before the full app is deployed.
+              args+=(-target=module.ecr)
+              ;;
+          esac
 
           terraform plan "${args[@]}"
 

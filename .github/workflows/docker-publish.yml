@@ -142,11 +142,19 @@ jobs:
         run: |
           set -euo pipefail
 
-          if ! aws ecr describe-repositories --repository-names "$APP" >/dev/null 2>&1; then
-            echo "::error::ECR repository '$APP' does not exist." \
-              "It is created by apps/$APP, so deploy that stack first."
-            exit 1
+          if error="$(aws ecr describe-repositories \
+            --repository-names "$APP" \
+            --region us-east-1 2>&1 >/dev/null)"; then
+            exit 0
           fi
+
+          echo "::error::Unable to access ECR repository '$APP' in us-east-1: $error"
+          if [[ "$error" == *RepositoryNotFoundException* ]]; then
+            echo "::error::Create it first using Terraform Infrastructure with app='$APP' and action='bootstrap-ecr'."
+          else
+            echo "::error::Check the publisher role's ECR permissions and the target AWS account."
+          fi
+          exit 1
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

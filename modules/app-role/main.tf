@@ -31,6 +31,13 @@ resource "aws_iam_role_policy_attachment" "this" {
   policy_arn = each.value
 }
 
+resource "aws_iam_role_policy_attachment" "named" {
+  for_each = var.named_policy_arns
+
+  role       = aws_iam_role.this.name
+  policy_arn = each.value
+}
+
 resource "aws_iam_instance_profile" "this" {
   count = var.create_instance_profile ? 1 : 0
 
