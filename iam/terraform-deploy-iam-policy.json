@@ -26,7 +26,8 @@
       "Resource": [
         "arn:aws:iam::055111817997:role/app-one-ec2-role",
         "arn:aws:iam::055111817997:role/app-two-ecr-role",
-        "arn:aws:iam::055111817997:role/app-three-task-execution-role"
+        "arn:aws:iam::055111817997:role/app-three-task-execution-role",
+        "arn:aws:iam::055111817997:role/app-four-role"
       ]
     },
     {
@@ -69,6 +70,17 @@
       "Condition": {
         "StringEquals": {
           "iam:PassedToService": "ecs-tasks.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "PassAppFourExecutionRoleToLambda",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::055111817997:role/app-four-role",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "lambda.amazonaws.com"
         }
       }
     },
