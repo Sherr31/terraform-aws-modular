@@ -664,7 +664,7 @@ The deployment workflows assume these roles through GitHub OIDC:
 | `github-actions-terraform-deploy` | Apply/destroy job | Environment `production` |
 | `github-actions-ecr-publisher` | Docker publish workflow | Branch `main` |
 
-Trust documents live in `iam/` (`plan-trust.json`, `deploy-trust.json`, `ecr-publisher-trust.json`) and accept both GitHub subject formats. `iam/ecr-publisher-policy.json` scopes push and layer-pull actions to `repository/app-*`. `iam/terraform-state-access.json` grants state-object access, and `iam/terraform-deploy-iam-policy.json` allows the deploy role to manage only the application IAM roles and instance profiles. Apply them with the AWS CLI as documented in the files, using an administrator profile.
+Trust documents live in `iam/` (`plan-trust.json`, `deploy-trust.json`, `ecr-publisher-trust.json`) and accept both GitHub subject formats. `iam/ecr-publisher-policy.json` scopes push and layer-pull actions to `repository/app-*`. `iam/terraform-state-access.json` grants state-object access, and `iam/terraform-deploy-iam-policy.json` scopes application-role management and service-specific `iam:PassRole` access for EC2 and ECS. Apply them with the AWS CLI as documented in the files, using an administrator profile.
 
 > [!TIP]
 > **Porting to another account:** account-specific values are intentionally committed for this demo. Update the account ID in the workflow role ARNs, the three `bucket_name` defaults, the backend bucket name, and the OIDC trust subjects for your own repository before deploying elsewhere.
