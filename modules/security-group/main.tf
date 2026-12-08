@@ -24,7 +24,7 @@ resource "aws_security_group" "this" {
       from_port       = egress.value.from_port
       to_port         = egress.value.to_port
       protocol        = egress.value.protocol
-      cidr_blocks     = egress.value.cidr_blocks 
+      cidr_blocks     = egress.value.cidr_blocks
       security_groups = try(egress.value.source_sg_id, null) != null ? [egress.value.source_sg_id] : []
     }
   }
