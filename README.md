@@ -14,51 +14,9 @@
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    Browser([Browser]) --> ALB
-
-    subgraph Shared["Shared network · us-east-1"]
-        subgraph VPC["app-one-vpc · two public and two private subnets"]
-            ALB["Internet-facing ALB<br/>app-one-alb"]
-            TG1["App One target group"]
-            TG2["App Two target group"]
-            TG3["App Three target group"]
-            EC2["App One<br/>EC2"]
-            ASG["App Two<br/>Auto Scaling Group"]
-            ECS["App Three<br/>ECS Fargate"]
-            RDS[("App Two<br/>private PostgreSQL")]
-
-            ALB -->|default route| TG1 --> EC2
-            ALB -->|/app-two/*| TG2 --> ASG
-            ALB -->|/app-three/*| TG3 --> ECS
-            ASG --> RDS
-        end
-        ECR1[("ECR app-one")] -. image .-> EC2
-        ECR2[("ECR app-two")] -. image .-> ASG
-        ECR3[("ECR app-three")] -. image .-> ECS
-        Secrets["Secrets Manager"] -. DB credentials .-> ASG
-    end
-
-    subgraph Pipeline["App Four · independent event pipeline"]
-        S3["S3 landing bucket"] -->|object-created event| SQS["SQS app-four-events"]
-        SQS -->|poll| Lambda["Lambda app-four"]
-        Lambda -->|write record| DDB[("DynamoDB app-four-records")]
-        SQS -->|failed after retries| DLQ["SQS app-four-events-dlq"]
-        DLQ --> Alarm["CloudWatch alarm"]
-        Alarm --> SNS["SNS app-four-alarms"]
-        Lambda --> Logs["CloudWatch Logs"]
-    end
-
-    subgraph Delivery["GitHub Actions"]
-        CI["Terraform CI + app tests"]
-        Publish["Build and push SHA-tagged images"]
-        Plan["Plan selected app"]
-        Approve["Production approval"]
-        Apply["Apply reviewed plan"]
-        Plan --> Approve --> Apply
-    end
-```
+- ![Four-application AWS architecture](docs/Architecture.jpeg)
+  - Shows the shared web platform, independent App Four event pipeline, and GitHub Actions delivery flow.
+- The diagram includes HTTPS and a standby RDS instance for illustration; the currently deployed stack uses HTTP and single-AZ PostgreSQL. HTTPS/WAF are optional configuration.
 
 - App One creates the shared VPC, ALB, and its own EC2 service.
 - App Two and App Three discover that network and add their own target groups and ALB path rules.
@@ -109,6 +67,7 @@ flowchart LR
 - [`terraform-plan.yml`](.github/workflows/terraform-plan.yml) — create plans for the application roots.
 - [`docker-publish.yml`](.github/workflows/docker-publish.yml) — build and push changed app images to ECR using commit-SHA tags.
 - [`terraform-deploy.yml`](.github/workflows/terraform-deploy.yml) — manually plan, request production approval, and apply or destroy the selected stack.
+- Terraform CI runs Checkov after formatting and validation. It statically scans Terraform for security and configuration risks; documented exceptions are in [`.checkov.yaml`](.checkov.yaml), and unapproved findings fail CI.
 
 ### Deployment order
 
@@ -117,6 +76,33 @@ flowchart LR
 - **App Four:** deploy independently; it needs no image, VPC, or ALB.
 - Set the deploy workflow confirmation to `yes` only when ready to apply the reviewed plan.
 - App Four’s Lambda ZIP is carried from the plan job to the apply job as a workflow artifact.
+
+## Issues Encountered and Resolutions
+
+- **App One returned `502` through the ALB**
+  - The EC2 instance had no application image to pull because the ECR repository was empty and change detection skipped the unchanged app.
+  - Added an ECR bootstrap-and-publish flow, then pinned the published commit SHA in the app variables.
+- **App Two/App Three could not find ECR repositories or App One’s ALB**
+  - These stacks depend on resources in the same AWS account and region.
+  - Deployed App One first, bootstrapped each app’s ECR repository, then published its image before deploying the app.
+- **Terraform `for_each` used a policy ARN unknown during planning**
+  - Terraform needs `for_each` keys during plan, but the policy ARN was only known after apply.
+  - Changed the attachment input to use stable keys.
+- **App Two’s targeted ECR bootstrap omitted IAM state-move resources**
+  - Added the required IAM targets to the bootstrap plan.
+- **App Two target-group name collision and RDS subnet-group VPC mismatch**
+  - AWS would not create a replacement target group with the same name or move an existing DB subnet group between VPCs.
+  - Added VPC-specific names and custom subnet-group naming. After the partial apply, generated and reviewed a fresh plan instead of reusing the failed plan.
+- **App Two deploy role was denied `iam:CreatePolicy`**
+  - Replaced the customer-managed ECR policy with an inline policy on the app role, avoiding broader deploy-role permissions.
+- **App Three and App Four deploy roles were denied `iam:CreateRole`**
+  - Added scoped role-management permissions and `iam:PassRole` conditions for ECS tasks and Lambda; the corresponding AWS role policy was updated.
+- **App Four apply could not find `build/handler.zip`**
+  - The plan and apply jobs use separate runners. Added artifact upload/download so the ZIP moves from the plan job to apply.
+- **The first App Four DynamoDB scan was empty**
+  - S3-to-SQS-to-Lambda processing is asynchronous. The item appeared after the event was processed.
+- **Application URL/GUI expectations**
+  - App Three is a JSON service without a dashboard; App Four is event-driven and has no browser URL.
 
 ## Screenshots
 
